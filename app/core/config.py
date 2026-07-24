@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     max_upload_size_mb: int = Field(default=10, ge=1, le=100)
     validation_tolerance: Decimal = Field(default=Decimal("0.01"), ge=0)
+    provider_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
     ai_provider: Literal["mock", "anthropic", "openai", "gemini"] = "mock"
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-4-20250514"
@@ -43,4 +44,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-

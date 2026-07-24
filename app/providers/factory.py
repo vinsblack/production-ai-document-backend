@@ -21,5 +21,4 @@ def get_provider(settings: Settings) -> DocumentAIProvider:
     api_key, provider_class, model = configurations[settings.ai_provider]
     if not api_key.strip():
         raise ProviderConfigurationError(settings.ai_provider)
-    return provider_class(api_key, model)
-
+    return provider_class(api_key, model, settings.provider_timeout_seconds)

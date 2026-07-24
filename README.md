@@ -55,7 +55,8 @@ All configuration is read centrally from environment variables or `.env`.
 Copy `.env.example`; never commit `.env`. Choose `mock`, `openai`, `anthropic`, or
 `gemini` with `AI_PROVIDER`. Remote providers require their matching API key and
 model. Their HTTP adapters are optional runtime integrations and are not exercised
-by offline CI. Details: [provider integration](docs/provider-integration.md).
+by offline CI. `PROVIDER_TIMEOUT_SECONDS` configures their explicit HTTP timeout.
+Details: [provider integration](docs/provider-integration.md).
 
 ## API examples
 
@@ -103,4 +104,3 @@ or provider retry/rate-limit orchestration.
 
 Next steps: object storage, OCR, asynchronous jobs, authentication/RBAC, observability
 export, concurrent deduplication conflict recovery, and provider contract tests.
-
