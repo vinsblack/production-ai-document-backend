@@ -1,4 +1,4 @@
-.PHONY: install migrate run lint test check
+.PHONY: install migrate run worker lint test check
 
 install:
 	python -m pip install -e ".[dev]"
@@ -8,6 +8,9 @@ migrate:
 
 run:
 	uvicorn app.main:app --reload
+
+worker:
+	python -m app.workers.document_worker
 
 lint:
 	ruff check .
