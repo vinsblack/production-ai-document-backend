@@ -1,17 +1,42 @@
+x-app-environment: &app-environment
+  ENVIRONMENT: production
+  DATABASE_URL: postgresql+asyncpg://document_user:document_password@postgres:5432/documents
+  REDIS_URL: redis://redis:6379/0
+  AI_PROVIDER: mock
+  LOG_LEVEL: INFO
+  JOB_QUEUE_NAME: document-processing
+  WEBHOOKS_ENABLED: "false"
+  PROMETHEUS_MULTIPROC_DIR: /prometheus-multiproc
+
 services:
+  metrics-init:
+    image: production-ai-document-backend:local
+    user: root
+    command:
+      [
+        "python",
+        "-c",
+        "import grp, os, pwd; from pathlib import Path; root=Path('/prometheus-multiproc'); [item.unlink() for item in root.glob('*.db')]; os.chown(root, pwd.getpwnam('app').pw_uid, grp.getgrnam('app').gr_gid)",
+      ]
+    volumes:
+      - prometheus_data:/prometheus-multiproc
+
   api:
     build:
       context: .
       dockerfile: Dockerfile
-    environment:
-      ENVIRONMENT: production
-      DATABASE_URL: postgresql+asyncpg://document_user:document_password@db:5432/documents
-      AI_PROVIDER: mock
-      LOG_LEVEL: INFO
+    image: production-ai-document-backend:local
+    environment: *app-environment
+    volumes:
+      - prometheus_data:/prometheus-multiproc
     ports:
       - "8000:8000"
     depends_on:
-      db:
+      metrics-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
       test:
@@ -25,7 +50,35 @@ services:
       timeout: 5s
       retries: 5
 
-  db:
+  worker:
+    image: production-ai-document-backend:local
+    environment: *app-environment
+    volumes:
+      - prometheus_data:/prometheus-multiproc
+    command: ["python", "-m", "app.workers.document_worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+      metrics-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, redis; assert redis.Redis.from_url(os.environ['REDIS_URL']).exists('workers:arq:health')",
+        ]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 6
+
+  postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: documents
@@ -39,6 +92,19 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   postgres_data:
+  redis_data:
+  prometheus_data:
 

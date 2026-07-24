@@ -25,10 +25,13 @@ jobs:
           AI_PROVIDER: mock
           ENVIRONMENT: test
         run: pytest --cov=app --cov-report=term-missing
-      - name: Migrations
+      - name: Migration round trip
         env:
           DATABASE_URL: sqlite+aiosqlite:///./ci.db
           ENVIRONMENT: test
-        run: alembic upgrade head
+        run: |
+          alembic upgrade head
+          alembic downgrade -1
+          alembic upgrade head
       - name: Validate Docker Compose
         run: docker compose config --quiet

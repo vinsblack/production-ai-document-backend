@@ -7,7 +7,14 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from app.core.exceptions import ProviderExecutionError
+from app.core.exceptions import (
+    ProviderAuthError,
+    ProviderExecutionError,
+    ProviderInvalidResponseError,
+    ProviderRateLimitedError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+)
 from app.providers import http as provider_http
 from app.providers.http import AnthropicProvider, GeminiProvider, OpenAIProvider, _post_json
 from app.schemas.extraction import ExtractionCandidate, LineItem
@@ -117,17 +124,17 @@ class FakeResponse:
         self,
         data: dict[str, Any] | None = None,
         *,
-        http_error: bool = False,
+        status_code: int = 200,
         json_error: bool = False,
     ) -> None:
         self.data = data or {"ok": True}
-        self.http_error = http_error
+        self.status_code = status_code
         self.json_error = json_error
 
     def raise_for_status(self) -> None:
-        if self.http_error:
+        if self.status_code >= 400:
             request = httpx.Request("POST", "https://provider.invalid")
-            response = httpx.Response(503, request=request)
+            response = httpx.Response(self.status_code, request=request)
             raise httpx.HTTPStatusError("unavailable", request=request, response=response)
 
     def json(self) -> dict[str, Any]:
@@ -171,22 +178,26 @@ async def test_post_json_uses_explicit_timeout(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.parametrize(
-    ("response", "post_error"),
+    ("response", "post_error", "expected_error"),
     [
-        (FakeResponse(), httpx.TimeoutException("timed out")),
-        (FakeResponse(http_error=True), None),
-        (FakeResponse(json_error=True), None),
+        (FakeResponse(), httpx.TimeoutException("timed out"), ProviderTimeoutError),
+        (FakeResponse(status_code=429), None, ProviderRateLimitedError),
+        (FakeResponse(status_code=503), None, ProviderUnavailableError),
+        (FakeResponse(status_code=401), None, ProviderAuthError),
+        (FakeResponse(status_code=400), None, ProviderExecutionError),
+        (FakeResponse(json_error=True), None, ProviderInvalidResponseError),
     ],
 )
 async def test_post_json_maps_transport_and_response_errors(
     monkeypatch: pytest.MonkeyPatch,
     response: FakeResponse,
     post_error: Exception | None,
+    expected_error: type[ProviderExecutionError],
 ) -> None:
     FakeAsyncClient.response = response
     FakeAsyncClient.post_error = post_error
     monkeypatch.setattr(provider_http.httpx, "AsyncClient", FakeAsyncClient)
 
-    with pytest.raises(ProviderExecutionError):
+    with pytest.raises(expected_error):
         await _post_json("https://provider.invalid", {}, {}, 2.0)
 

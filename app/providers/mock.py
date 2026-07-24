@@ -1,20 +1,32 @@
 from datetime import date
 from decimal import Decimal
 
-from app.core.exceptions import ProviderExecutionError
+from app.core.exceptions import (
+    ProviderInvalidResponseError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+)
 from app.schemas.extraction import ExtractionCandidate, LineItem
 
 
 class MockDocumentAIProvider:
     name = "mock"
 
+    def __init__(self) -> None:
+        self._calls: dict[bytes, int] = {}
+
     async def extract_document(
         self, content: bytes, filename: str, content_type: str
     ) -> ExtractionCandidate:
         del filename, content_type
         marker = content.decode("utf-8", errors="ignore").upper()
-        if "PROVIDER_ERROR" in marker:
-            raise ProviderExecutionError("Synthetic provider failure.")
+        self._calls[content] = self._calls.get(content, 0) + 1
+        if "TRANSIENT_ERROR_THEN_SUCCESS" in marker and self._calls[content] == 1:
+            raise ProviderUnavailableError()
+        if "PROVIDER_TIMEOUT" in marker:
+            raise ProviderTimeoutError()
+        if "PERMANENT_PROVIDER_ERROR" in marker or "PROVIDER_ERROR" in marker:
+            raise ProviderInvalidResponseError()
 
         total = Decimal("125.00") if "INVALID_TOTAL" in marker else Decimal("122.00")
         return ExtractionCandidate(
