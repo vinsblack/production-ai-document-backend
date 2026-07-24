@@ -30,4 +30,3 @@ def test_public_error_is_sanitized() -> None:
         "PROCESSING_ERROR",
         "Document processing failed.",
     )
-

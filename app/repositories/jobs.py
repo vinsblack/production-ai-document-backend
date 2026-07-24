@@ -44,4 +44,3 @@ class JobRepository:
         self.session.add(job)
         await self.session.flush()
         return job
-

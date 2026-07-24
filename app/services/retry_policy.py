@@ -27,4 +27,3 @@ def public_error(exc: Exception) -> tuple[str, str]:
     code = getattr(exc, "code", "PROCESSING_ERROR")
     message = getattr(exc, "message", "Document processing failed.")
     return str(code), str(message)
-

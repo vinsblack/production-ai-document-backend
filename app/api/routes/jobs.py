@@ -16,4 +16,3 @@ async def get_job(job_id: uuid.UUID, session: SessionDep) -> JobRead:
     if job is None:
         raise JobNotFoundError()
     return JobRead.model_validate(job)
-

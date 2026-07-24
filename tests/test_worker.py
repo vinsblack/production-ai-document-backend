@@ -171,4 +171,3 @@ async def test_webhook_worker_ignores_missing_record(
         str(uuid.uuid4()),
         str(uuid.uuid4()),
     )
-

@@ -40,4 +40,3 @@ class WebhookService:
                 response.raise_for_status()
         except httpx.HTTPError as exc:
             raise WebhookDeliveryError("Webhook delivery failed.") from exc
-

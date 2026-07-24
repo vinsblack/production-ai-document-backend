@@ -92,4 +92,3 @@ async def test_webhook_http_failure_is_mapped(
     monkeypatch.setattr(webhooks.httpx, "AsyncClient", FakeWebhookClient)
     with pytest.raises(WebhookDeliveryError):
         await WebhookService(2).deliver("https://hooks.example.com", {})
-
