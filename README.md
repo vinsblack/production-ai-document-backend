@@ -1,31 +1,33 @@
 # Production AI Document Backend
 
-A production-oriented FastAPI service for deterministic invoice extraction and
-validation. Documents pass through a provider-independent pipeline and are persisted
-with their extraction, validation checks, and lifecycle status.
+A production-oriented FastAPI service for asynchronous invoice extraction and
+deterministic validation. Uploads return immediately, persistent jobs run in a
+separate worker, and every result remains inspectable in the database.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    C[Client] --> A[FastAPI]
-    A --> F[File validation and SHA-256]
-    F --> D[(PostgreSQL or SQLite)]
-    F --> P[Provider protocol]
-    P --> M[Mock]
-    P --> O[OpenAI]
-    P --> N[Anthropic]
-    P --> G[Gemini]
-    P --> V[Deterministic validator]
-    V --> D
+    C[Client] -->|multipart upload| A[FastAPI API]
+    A -->|document + job| P[(PostgreSQL)]
+    A -->|job UUID only| R[(Redis / ARQ)]
+    R --> W[ARQ worker]
+    W -->|load and persist| P
+    W --> V[AI provider]
+    V --> D[Deterministic validator]
+    W -. optional terminal event .-> H[Webhook]
+    A --> M[Prometheus metrics]
 ```
 
-The API layer delegates to services; services depend on the `DocumentAIProvider`
-protocol and repositories, not provider SDKs. See [architecture](docs/architecture.md).
+The database is the source of truth for document and job state. Redis transports
+only job identifiers; document bytes and results are never placed in the queue.
+The API, worker, repositories, providers, and deterministic validation are isolated
+behind small interfaces. See [architecture](docs/architecture.md) and
+[asynchronous processing](docs/async-processing.md).
 
 ## Quick start
 
-Requires Python 3.12.
+Requires Python 3.12 and Redis.
 
 ```bash
 python -m venv .venv
@@ -36,71 +38,95 @@ alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-Swagger is available at <http://localhost:8000/docs>. The default `AI_PROVIDER=mock`
-works offline and requires no API key.
+In a second terminal:
 
-## Docker
+```bash
+python -m app.workers.document_worker
+```
+
+Swagger is available at <http://localhost:8000/docs>. The default
+`AI_PROVIDER=mock` is deterministic, works offline, and requires no API key.
+
+## Docker Compose
 
 ```bash
 docker compose up --build
 ```
 
-This starts the API and PostgreSQL, runs migrations, and exposes port 8000.
-Compose credentials are intentionally local demonstration values; production
-deployments must inject unique secrets.
+Compose starts API, worker, PostgreSQL, and persistent Redis. The API runs migrations
+before serving traffic. Only port 8000 is published; PostgreSQL and Redis remain on
+the private Compose network. Credentials are demonstration values and must be
+replaced outside local development.
 
-## Configuration and providers
-
-All configuration is read centrally from environment variables or `.env`.
-Copy `.env.example`; never commit `.env`. Choose `mock`, `openai`, `anthropic`, or
-`gemini` with `AI_PROVIDER`. Remote providers require their matching API key and
-model. Their HTTP adapters are optional runtime integrations and are not exercised
-by offline CI. `PROVIDER_TIMEOUT_SECONDS` configures their explicit HTTP timeout.
-Details: [provider integration](docs/provider-integration.md).
-
-## API examples
+## API
 
 ```bash
 curl http://localhost:8000/api/v1/health
+curl http://localhost:8000/api/v1/readiness
 curl -F "file=@examples/valid_invoice.txt;type=text/plain" \
   http://localhost:8000/api/v1/documents
-curl http://localhost:8000/api/v1/documents
-curl http://localhost:8000/api/v1/documents/00000000-0000-0000-0000-000000000000
+curl http://localhost:8000/api/v1/jobs/JOB_UUID
+curl http://localhost:8000/api/v1/documents/DOCUMENT_UUID
+curl -X POST http://localhost:8000/api/v1/documents/DOCUMENT_UUID/retry
+curl http://localhost:8000/metrics
 ```
 
-The mock understands `VALID_INVOICE`, `INVALID_TOTAL`, and `PROVIDER_ERROR`.
+`POST /api/v1/documents` returns `202 Accepted` with `document_id`, `job_id`,
+technical job `status`, and `cached`. A SHA-256 cache hit reuses the existing
+document and active job. The database uniqueness constraints and transaction
+conflict handling also prevent duplicates under concurrent requests.
 
-## Status semantics
+The document lifecycle is `RECEIVED → PROCESSING → COMPLETED`, `NEEDS_REVIEW`, or
+`FAILED`. The technical job lifecycle is `QUEUED → PROCESSING → COMPLETED`, with
+`RETRY_SCHEDULED`, `FAILED`, and `CANCELLED` as additional states.
+`NEEDS_REVIEW` is a successful technical job: extraction ran, but deterministic
+checks found a mismatch.
 
-- `COMPLETED`: extraction schema and deterministic checks passed.
-- `NEEDS_REVIEW`: schema is valid but one or more deterministic checks failed.
-- `FAILED`: provider execution, parsing, or extraction schema validation failed.
-- `RECEIVED` and `PROCESSING`: transient lifecycle states.
+## Reliability
 
-Numeric mismatches are recorded and never silently corrected.
+Temporary provider, timeout, and database connectivity failures use persisted
+exponential backoff. Permanent provider/schema errors fail immediately. A scheduled
+recovery task atomically reclaims stale `PROCESSING` jobs after the configured
+heartbeat threshold. Failed documents can be retried manually without deleting job
+history. Details and invariants are in [asynchronous processing](docs/async-processing.md).
 
-## Quality and tests
+Optional terminal webhooks run as separate queue jobs and cannot change a completed
+document into a failure. See [webhooks](docs/webhooks.md).
+
+## Configuration and providers
+
+All settings come from environment variables or an ignored `.env`; application
+services never read the environment directly. Choose `mock`, `openai`, `anthropic`,
+or `gemini` with `AI_PROVIDER`. Remote providers require their corresponding key
+and model. See [.env.example](.env.example) and
+[provider integration](docs/provider-integration.md).
+
+## Operations and quality
+
+`GET /api/v1/health` is liveness only. `GET /api/v1/readiness` checks database and
+Redis and returns 503 if either is unavailable. `GET /metrics` exposes controlled-
+cardinality Prometheus counters, a processing gauge, and a duration histogram.
+Worker heartbeats are stored in Redis with a TTL.
 
 ```bash
 make check
+alembic upgrade head
+alembic downgrade -1
+alembic upgrade head
+docker compose config --quiet
 ```
 
-CI uses Python 3.12, Ruff, Pytest, and coverage with synthetic data and the mock
-provider. Tests run against temporary SQLite databases and need no external service.
+CI uses Python 3.12, Ruff, Pytest, offline fakes, coverage enforcement, a migration
+round trip, and Compose validation. See [operations](docs/operations.md).
 
-## Security
+## Security and known limits
 
-The service never logs document bodies, extracted personal data, keys, or environment
-contents. It enforces upload size and verifies PDF signatures instead of trusting
-extensions alone. Review the [security guide](docs/security.md).
+The service limits and validates uploads, verifies PDF signatures, sanitizes errors,
+keeps secrets in environment configuration, avoids document bodies and secrets in
+logs, caps retries, and uses low-cardinality metric labels. Webhook schemes and
+hostnames are validated, but a production deployment still needs an egress allowlist
+or equivalent network SSRF protection.
 
-## Current limits and roadmap
-
-Sprint 1 processes requests synchronously, stores JSON in the database, recognizes
-plain text and basic PDF signatures, and sends text-oriented payloads to remote
-providers. It does not yet perform PDF OCR, malware scanning, authentication,
-background processing, distributed locking for simultaneous duplicate uploads,
-or provider retry/rate-limit orchestration.
-
-Next steps: object storage, OCR, asynchronous jobs, authentication/RBAC, observability
-export, concurrent deduplication conflict recovery, and provider contract tests.
+Sprint 2 deliberately defers authentication/authorization, malware scanning, OCR,
+object storage, full distributed tracing, advanced dead-letter queues, webhook HMAC
+signatures, complete SSRF allowlisting, and Kubernetes. See [security](docs/security.md).

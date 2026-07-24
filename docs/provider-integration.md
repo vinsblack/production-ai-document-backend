@@ -1,23 +1,32 @@
 # Provider integration
 
 Every provider implements `DocumentAIProvider.extract_document(...)` and returns an
-`ExtractionCandidate`. The pipeline never imports or calls a provider directly.
+`ExtractionCandidate`. The worker depends on this protocol, not on a provider SDK.
+Provider modules receive settings through construction and never read environment
+variables directly.
 
-Set `AI_PROVIDER` to `mock`, `openai`, `anthropic`, or `gemini`. For a remote
-provider, also set the matching API key and model variables. Missing keys produce
-a configuration error; credentials are never included in logs.
+Set `AI_PROVIDER` to `mock`, `openai`, `anthropic`, or `gemini`. Remote providers
+also require the matching key and model. Missing keys produce a sanitized
+configuration error; credentials and complete payloads are never logged.
 
-`PROVIDER_TIMEOUT_SECONDS` controls the HTTP timeout passed explicitly to every
-remote adapter (default: 60 seconds, allowed range: greater than 0 through 300).
-Provider modules do not read environment variables directly.
+`PROVIDER_TIMEOUT_SECONDS` limits a single HTTP request. `JOB_TIMEOUT_SECONDS`
+separately limits the complete worker attempt. HTTP adapters use HTTPX with explicit
+timeouts and map outcomes into retry policy:
 
-The built-in mock is deterministic and offline:
+- timeouts, 429, and 500/502/503/504 are temporary and retryable;
+- 401/403, invalid JSON/schema, missing response fields, and other permanent
+  provider failures are not retried;
+- every persisted public message is sanitized and contains no response body.
 
-- `VALID_INVOICE` produces a consistent invoice that becomes `COMPLETED`;
-- `INVALID_TOTAL` preserves an inconsistent total and becomes `NEEDS_REVIEW`;
-- `PROVIDER_ERROR` produces a persisted `FAILED` document.
+The offline mock supports:
 
-Remote adapters use HTTPX and official HTTP endpoints so SDK details do not leak into
-application code. They are intentionally minimal Sprint 1 integrations: production
-hardening should add typed response adapters, retry policy, rate-limit handling,
-PDF-native or OCR input, telemetry, and provider contract tests.
+- `VALID_INVOICE`: deterministic `COMPLETED`;
+- `INVALID_TOTAL`: deterministic `NEEDS_REVIEW`;
+- `TRANSIENT_ERROR_THEN_SUCCESS`: one retry, then `COMPLETED`;
+- `PROVIDER_TIMEOUT`: retryable timeout;
+- `PERMANENT_PROVIDER_ERROR` and legacy `PROVIDER_ERROR`: terminal provider error.
+
+Remote adapters intentionally remain compact. A production integration should add
+provider contract tests, model/version governance, token and cost accounting,
+provider-specific rate-limit telemetry, PDF-native input or OCR, and an approved
+data-processing/retention policy.
