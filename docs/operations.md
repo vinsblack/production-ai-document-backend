@@ -23,14 +23,23 @@ ARQ and per-worker Redis heartbeat keys. PostgreSQL and Redis use named volumes.
 
 ## Health
 
-- `/api/v1/health`: liveness; only confirms the API process can answer.
-- `/api/v1/readiness`: executes a database query and Redis ping; returns HTTP 503
-  when either required dependency is unavailable.
+- `/health/live`: process liveness only and never checks dependencies.
+- `/health/ready`: checks PostgreSQL and Redis and returns HTTP 503 when either is
+  unavailable.
+- `/health`: structured component status; returns `healthy`, `degraded`, or
+  `unhealthy`.
+- `/api/v1/health`, `/api/v1/ready`, and `/api/v1/readiness`: compatibility routes.
 - worker: ARQ publishes `workers:arq:health`; the application also refreshes
   `workers:{worker_id}:heartbeat` with `WORKER_HEALTH_TTL_SECONDS`.
 
 API readiness deliberately does not require an active worker. Queue acceptance and
 worker capacity are separate operational signals.
+
+PostgreSQL and Redis probes have independent deadlines, configured with
+`HEALTH_POSTGRES_TIMEOUT_SECONDS` and `HEALTH_REDIS_TIMEOUT_SECONDS` (2 seconds
+each by default). A failed or timed-out probe increments the same bounded
+dependency metric and returns only `unavailable`; liveness never waits for either
+dependency.
 
 ## Recovery thresholds
 
@@ -54,11 +63,39 @@ without failing the document or consuming a processing attempt.
 - `provider_requests_total`, `provider_failures_total`;
 - `webhook_deliveries_total`, `webhook_failures_total`.
 
-Labels are restricted to `provider`, `status`, and `error_type`; identifiers and
-filenames are never labels. Docker Compose sets `PROMETHEUS_MULTIPROC_DIR` on API
+Labels use bounded values such as `provider`, `status`, `error_type`, identity type,
+failure reason, and dependency; identifiers and filenames are never labels. Docker
+Compose sets `PROMETHEUS_MULTIPROC_DIR` on API
 and worker and mounts one shared metrics directory. A one-shot initialization
 service clears stale metric shards before the two runtimes start; `/metrics` creates
 a fresh `MultiProcessCollector` per scrape and therefore aggregates both processes.
+
+Authentication and API-key failures, rate-limit rejections, readiness dependency
+failures, audit-write failures, and request latency are also measured. User,
+document, job, correlation, URL, and email values never become labels.
+
+## OpenTelemetry
+
+Tracing is disabled by default. Enable it with:
+
+```text
+OTEL_TRACING_ENABLED=true
+OTEL_SERVICE_NAME=production-ai-document-backend
+OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318/v1/traces
+```
+
+The endpoint is optional; no collector is needed for local startup or tests.
+FastAPI, SQLAlchemy, Redis, HTTPX, worker jobs, acceptance, enqueue, claim,
+extraction, persistence, recovery, and webhooks are instrumented. Outbound trace
+URLs retain only network origins and sensitive headers are not captured.
+
+## Rate-limit failure policy
+
+The internal Redis fixed-window limiter is environment-namespaced and hashes
+identities before building keys. `RATE_LIMIT_FAIL_OPEN=true` is the default:
+Redis failure logs a structured warning and allows the request, while readiness
+still reports Redis unavailable. Set it to `false` only when denial during a Redis
+outage is operationally preferable. Rejections return HTTP 429 and `Retry-After`.
 
 ## Validation and troubleshooting
 
@@ -73,9 +110,14 @@ docker compose config --quiet
 
 For a stuck job, inspect its persisted status, attempts, `heartbeat_at`, and
 `queued_at`; do not edit Redis payloads. Stale recovery will re-enqueue eligible
-`QUEUED` jobs and reclaim eligible `PROCESSING` jobs. An enqueue error returned
-directly to the API is compensated as `FAILED`; a crash before enqueue is instead
-recovered automatically from its old `QUEUED` database record.
+`QUEUED` jobs and reclaim eligible `PROCESSING` jobs. Both an enqueue error returned
+to the API and a crash before enqueue remain recoverable as an old `QUEUED` record.
 
 Structured logs carry request, document, job, provider, attempt, worker, outcome,
 and duration context where available without including business payloads or secrets.
+
+CI keeps the complete SQLite unit/coverage job and adds a restricted integration
+job backed by health-checked PostgreSQL 16 and Redis 7 services. The integration
+gate runs the PostgreSQL migration round trip plus `alembic check`, the concurrent
+single-use refresh-token race, and the real Redis Lua/TTL rate-limit test. Service
+data is ephemeral to the job and the tests delete only their own Redis namespace.

@@ -70,6 +70,40 @@ async def test_arq_queue_maps_connection_failure(
         await ArqQueueClient(Settings(environment="test")).ping()
 
 
+async def test_arq_queue_propagates_correlation_and_trace_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redis = FakeArqRedis()
+    monkeypatch.setattr(
+        queue_module,
+        "inject_trace_context",
+        lambda: {"traceparent": "00-" + ("1" * 32) + "-" + ("2" * 16) + "-01"},
+    )
+    client = ArqQueueClient(
+        Settings(environment="test"),
+        redis=redis,  # type: ignore[arg-type]
+    )
+    job_id = uuid.uuid4()
+    document_id = uuid.uuid4()
+    await client.enqueue_processing(job_id, correlation_id="correlation-123")
+    await client.enqueue_webhook(
+        document_id,
+        job_id,
+        correlation_id="correlation-123",
+    )
+    assert redis.calls[0][1] == (
+        str(job_id),
+        "correlation-123",
+        {"traceparent": "00-" + ("1" * 32) + "-" + ("2" * 16) + "-01"},
+    )
+    assert redis.calls[1][1] == (
+        str(document_id),
+        str(job_id),
+        "correlation-123",
+        {"traceparent": "00-" + ("1" * 32) + "-" + ("2" * 16) + "-01"},
+    )
+
+
 async def test_arq_queue_maps_enqueue_failures() -> None:
     client = ArqQueueClient(
         Settings(environment="test"),

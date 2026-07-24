@@ -61,8 +61,8 @@ def candidate_json() -> str:
         (
             GeminiProvider("gemini-key", "gemini-model", 14.0),
             {"candidates": [{"content": {"parts": [{"text": candidate_json()}]}}]},
-            "gemini-model:generateContent?key=gemini-key",
-            {},
+            "gemini-model:generateContent",
+            {"x-goog-api-key": "gemini-key"},
         ),
     ],
 )

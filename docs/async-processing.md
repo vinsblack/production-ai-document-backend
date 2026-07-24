@@ -10,6 +10,12 @@ The database commit and Redis enqueue cannot form one transaction. If the API pr
 stops after commit but before enqueue, the persistent `QUEUED` job is recovered after
 `JOB_QUEUED_STALE_AFTER_SECONDS`; it is not left waiting indefinitely.
 
+The same state is retained when Redis explicitly rejects the initial enqueue:
+the API returns a sanitized 503, records `QUEUE_ENQUEUE_DEFERRED`, and leaves the
+document `RECEIVED`, the job `QUEUED`, its active key intact, and `attempt_count=0`.
+The stale queue recovery path therefore covers both failure windows without a
+premature terminal failure.
+
 `documents.sha256` is unique. If two transactions race, the loser rolls back after
 `IntegrityError`, reloads the winning document and active job, and returns a cache
 hit. `processing_jobs.active_key` is also unique while non-null, preventing more than
@@ -88,6 +94,12 @@ For a stale `PROCESSING` job, recovery conditionally updates each row:
 Conditional status and heartbeat predicates make concurrent recovery idempotent.
 If Redis enqueue fails, the service restores the previous `PROCESSING` state so a
 later recovery pass can retry safely.
+
+Every recovery emits a structured audit event. Correlation IDs stored on the job
+are included in recovery logs and the new queue payload. When OpenTelemetry is
+enabled, the recovery cycle and Redis enqueue produce spans and inject a W3C trace
+carrier. Existing queued ARQ calls containing only a job ID remain valid because
+the worker's correlation and trace arguments are optional.
 
 ## Manual retry
 

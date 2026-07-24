@@ -1,9 +1,13 @@
 x-app-environment: &app-environment
-  ENVIRONMENT: production
+  ENVIRONMENT: development
   DATABASE_URL: postgresql+asyncpg://document_user:document_password@postgres:5432/documents
   REDIS_URL: redis://redis:6379/0
   AI_PROVIDER: mock
   LOG_LEVEL: INFO
+  JWT_SECRET: development-only-jwt-secret-change-me-0123456789
+  API_KEY_PEPPER: development-only-api-key-pepper-change-me-0123456789
+  RATE_LIMIT_FAIL_OPEN: "true"
+  OTEL_TRACING_ENABLED: "false"
   JOB_QUEUE_NAME: document-processing
   WEBHOOKS_ENABLED: "false"
   PROMETHEUS_MULTIPROC_DIR: /prometheus-multiproc
@@ -44,7 +48,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live', timeout=3)",
         ]
       interval: 10s
       timeout: 5s

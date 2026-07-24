@@ -10,7 +10,9 @@ from arq.worker import func, run_worker
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
+from app.core.context import bound_context
 from app.core.logging import configure_logging
+from app.core.telemetry import configure_telemetry, remote_trace_context, start_span
 from app.db.session import create_engine_and_factory
 from app.models.document import Document
 from app.models.processing_job import ProcessingJob
@@ -45,10 +47,13 @@ async def startup(ctx: dict[str, Any]) -> None:
             worker_id,
         ),
     )
+    ctx["telemetry_runtime"] = configure_telemetry(settings, engine)
     await worker_heartbeat(ctx)
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    if ctx.get("telemetry_runtime") is not None:
+        ctx["telemetry_runtime"].shutdown()
     await ctx["engine"].dispose()
 
 
@@ -62,21 +67,33 @@ async def worker_heartbeat(ctx: dict[str, Any]) -> None:
     )
 
 
-async def process_document_job(ctx: dict[str, Any], job_id: str) -> None:
-    outcome = await ctx["processor"].process(uuid.UUID(job_id))
+async def process_document_job(
+    ctx: dict[str, Any],
+    job_id: str,
+    correlation_id: str | None = None,
+    trace_context: dict[str, str] | None = None,
+) -> None:
+    with remote_trace_context(trace_context):
+        with start_span("document.process", {"job.operation": "process"}):
+            with bound_context(correlation_id=correlation_id):
+                outcome = await ctx["processor"].process(
+                    uuid.UUID(job_id),
+                    correlation_id=correlation_id,
+                )
     if outcome.retry_in_seconds is not None:
         raise Retry(defer=outcome.retry_in_seconds)
 
 
 async def recover_stale_jobs_job(ctx: dict[str, Any]) -> None:
-    session_factory: async_sessionmaker[AsyncSession] = ctx["session_factory"]
-    async with session_factory() as session:
-        recovered = await StaleJobRecoveryService(
-            session,
-            ctx["queue"],
-            ctx["settings"],
-            metrics,
-        ).recover()
+    with start_span("document.recovery", {"job.operation": "recover"}):
+        session_factory: async_sessionmaker[AsyncSession] = ctx["session_factory"]
+        async with session_factory() as session:
+            recovered = await StaleJobRecoveryService(
+                session,
+                ctx["queue"],
+                ctx["settings"],
+                metrics,
+            ).recover()
     if recovered:
         logger.warning(
             "stale_job_recovered",
@@ -89,6 +106,19 @@ async def recover_stale_jobs_job(ctx: dict[str, Any]) -> None:
 
 
 async def deliver_webhook_job(
+    ctx: dict[str, Any],
+    document_id: str,
+    job_id: str,
+    correlation_id: str | None = None,
+    trace_context: dict[str, str] | None = None,
+) -> None:
+    with remote_trace_context(trace_context):
+        with start_span("document.webhook.deliver", {"job.operation": "webhook"}):
+            with bound_context(correlation_id=correlation_id):
+                await _deliver_webhook_job(ctx, document_id, job_id)
+
+
+async def _deliver_webhook_job(
     ctx: dict[str, Any], document_id: str, job_id: str
 ) -> None:
     settings: Settings = ctx["settings"]

@@ -35,3 +35,53 @@ jobs:
           alembic upgrade head
       - name: Validate Docker Compose
         run: docker compose config --quiet
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: documents
+          POSTGRES_USER: document_user
+          POSTGRES_PASSWORD: document_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U document_user -d documents"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      AI_PROVIDER: mock
+      DATABASE_URL: postgresql+asyncpg://document_user:document_password@localhost:5432/documents
+      ENVIRONMENT: test
+      INTEGRATION_DATABASE_URL: postgresql+asyncpg://document_user:document_password@localhost:5432/documents
+      INTEGRATION_REDIS_URL: redis://localhost:6379/0
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: PostgreSQL migration round trip and drift check
+        run: |
+          alembic upgrade head
+          alembic downgrade -1
+          alembic upgrade head
+          alembic check
+      - name: PostgreSQL and Redis integration tests
+        run: pytest tests/integration -q --no-cov

@@ -71,6 +71,41 @@ class ProcessingMetrics:
             ["error_type"],
             registry=self.registry,
         )
+        self.authentication_failures = Counter(
+            "authentication_failures_total",
+            "Failed JWT or password authentication attempts.",
+            ["reason"],
+            registry=self.registry,
+        )
+        self.api_key_authentication_failures = Counter(
+            "api_key_authentication_failures_total",
+            "Failed API-key authentication attempts.",
+            ["reason"],
+            registry=self.registry,
+        )
+        self.rate_limit_rejections = Counter(
+            "rate_limit_rejections_total",
+            "Requests rejected by the Redis rate limiter.",
+            ["identity_type"],
+            registry=self.registry,
+        )
+        self.readiness_failures = Counter(
+            "readiness_failures_total",
+            "Readiness dependency failures.",
+            ["dependency"],
+            registry=self.registry,
+        )
+        self.audit_write_failures = Counter(
+            "audit_write_failures_total",
+            "Audit records that could not be persisted.",
+            registry=self.registry,
+        )
+        self.request_duration = Histogram(
+            "http_request_duration_seconds",
+            "HTTP request duration by method and status code.",
+            ["method", "status_code"],
+            registry=self.registry,
+        )
 
 
 metrics = ProcessingMetrics()

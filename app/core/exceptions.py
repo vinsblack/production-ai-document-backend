@@ -8,6 +8,7 @@ class DomainError(Exception):
     message: str
     status_code: int
     details: dict[str, Any] | None = None
+    headers: dict[str, str] | None = None
 
 
 class UnsupportedFileTypeError(DomainError):
@@ -112,4 +113,39 @@ class DependencyUnavailableError(DomainError):
 class InvalidWebhookUrlError(DomainError):
     def __init__(self) -> None:
         super().__init__("INVALID_WEBHOOK_URL", "The webhook URL is invalid.", 422)
+
+
+class AuthenticationRequiredError(DomainError):
+    def __init__(self, message: str = "Valid authentication credentials are required.") -> None:
+        super().__init__(
+            "AUTHENTICATION_REQUIRED",
+            message,
+            401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+class AuthorizationDeniedError(DomainError):
+    def __init__(self) -> None:
+        super().__init__(
+            "AUTHORIZATION_DENIED",
+            "The authenticated identity is not allowed to perform this action.",
+            403,
+        )
+
+
+class ApiKeyNotFoundDomainError(DomainError):
+    def __init__(self) -> None:
+        super().__init__("API_KEY_NOT_FOUND", "The requested API key was not found.", 404)
+
+
+class RateLimitExceededError(DomainError):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(
+            "RATE_LIMIT_EXCEEDED",
+            "Too many requests. Retry after the indicated interval.",
+            429,
+            details={"retry_after": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
 
