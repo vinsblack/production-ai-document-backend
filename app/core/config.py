@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Production AI Document Backend"
-    app_version: str = "0.1.0"
+    app_version: str = "1.0.0"
     environment: Literal["development", "test", "staging", "production"] = "development"
     debug: bool = False
     api_prefix: str = "/api/v1"

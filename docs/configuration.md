@@ -7,7 +7,7 @@ dependency injection; they do not read environment variables directly.
 | Variable | Default | Purpose |
 |---|---:|---|
 | `APP_NAME` | `Production AI Document Backend` | OpenAPI/service display name |
-| `APP_VERSION` | `0.1.0` | OpenAPI/service version |
+| `APP_VERSION` | `1.0.0` | OpenAPI/service version |
 | `ENVIRONMENT` | `development` | `development`, `test`, `staging`, or `production`; namespaces rate-limit keys |
 | `DEBUG` | `false` | FastAPI debug mode; forbidden in production |
 | `API_PREFIX` | `/api/v1` | Versioned application route prefix |
