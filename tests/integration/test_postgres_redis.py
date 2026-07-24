@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -14,10 +15,11 @@ from app.main import app
 from app.models.security import RefreshToken, UserRole
 from app.repositories.security import RefreshTokenRepository
 from app.services.auth import AuthenticationService
-from app.services.rate_limit import FakeRateLimiter
+from app.services.rate_limit import FakeRateLimiter, RedisRateLimiter
 
 PASSWORD = "Strong-integration-password-123!"
 POSTGRES_URL = os.getenv("INTEGRATION_DATABASE_URL")
+REDIS_URL = os.getenv("INTEGRATION_REDIS_URL")
 
 
 @pytest.fixture
@@ -82,6 +84,29 @@ async def postgres_client(
         app.dependency_overrides.clear()
 
 
+@pytest.fixture
+async def redis_client() -> AsyncIterator[Redis]:
+    if REDIS_URL is None:
+        pytest.skip("INTEGRATION_REDIS_URL is required for Redis integration tests")
+    redis = Redis.from_url(REDIS_URL, decode_responses=True)
+    await redis.ping()
+
+    async def clear_integration_keys() -> None:
+        keys = [
+            key
+            async for key in redis.scan_iter(match="rate-limit:test:integration:*")
+        ]
+        if keys:
+            await redis.delete(*keys)
+
+    await clear_integration_keys()
+    try:
+        yield redis
+    finally:
+        await clear_integration_keys()
+        await redis.aclose()
+
+
 async def test_concurrent_refresh_consumes_token_once(
     postgres_client: AsyncClient,
     postgres_session_factory: async_sessionmaker[AsyncSession],
@@ -140,3 +165,39 @@ async def test_concurrent_refresh_consumes_token_once(
         refresh_tokens = list((await session.scalars(select(RefreshToken))).all())
     assert len(refresh_tokens) == 2
     assert sum(token.revoked_at is None for token in refresh_tokens) == 1
+
+
+async def test_redis_rate_limit_lua_is_atomic_and_sets_ttl(
+    integration_settings: Settings,
+    redis_client: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    integration_settings.rate_limit_window_seconds = 30
+    monkeypatch.setattr("app.services.rate_limit.time.time", lambda: 1_700_000_000)
+    limiter = RedisRateLimiter(integration_settings, redis_client)
+
+    decisions = await asyncio.gather(
+        *(
+            limiter.check(
+                identity_type="integration",
+                identifier="concurrent-identity",
+                limit=5,
+            )
+            for _ in range(20)
+        )
+    )
+
+    assert sum(decision.allowed for decision in decisions) == 5
+    keys = [
+        key
+        async for key in redis_client.scan_iter(
+            match="rate-limit:test:integration:*"
+        )
+    ]
+    assert len(keys) == 1
+    ttl = await redis_client.ttl(keys[0])
+    assert 0 < ttl <= integration_settings.rate_limit_window_seconds + 1
+    assert all(
+        0 < decision.retry_after <= integration_settings.rate_limit_window_seconds + 1
+        for decision in decisions
+    )

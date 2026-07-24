@@ -115,3 +115,9 @@ to the API and a crash before enqueue remain recoverable as an old `QUEUED` reco
 
 Structured logs carry request, document, job, provider, attempt, worker, outcome,
 and duration context where available without including business payloads or secrets.
+
+CI keeps the complete SQLite unit/coverage job and adds a restricted integration
+job backed by health-checked PostgreSQL 16 and Redis 7 services. The integration
+gate runs the PostgreSQL migration round trip plus `alembic check`, the concurrent
+single-use refresh-token race, and the real Redis Lua/TTL rate-limit test. Service
+data is ephemeral to the job and the tests delete only their own Redis namespace.
