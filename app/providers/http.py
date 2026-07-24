@@ -4,6 +4,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
+from app.core.context import get_correlation_id
 from app.core.exceptions import (
     ProviderAuthError,
     ProviderExecutionError,
@@ -107,9 +108,14 @@ class GeminiProvider:
         }
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}"
-            f":generateContent?key={self.api_key}"
+            ":generateContent"
         )
-        data = await _post_json(url, payload, {}, self.timeout_seconds)
+        data = await _post_json(
+            url,
+            payload,
+            {"x-goog-api-key": self.api_key},
+            self.timeout_seconds,
+        )
         try:
             content = data["candidates"][0]["content"]["parts"][0]["text"]
         except (KeyError, IndexError, TypeError) as exc:
@@ -131,8 +137,12 @@ async def _post_json(
     timeout_seconds: float,
 ) -> dict[str, Any]:
     try:
+        request_headers = dict(headers)
+        correlation_id = get_correlation_id()
+        if correlation_id is not None:
+            request_headers.setdefault("X-Correlation-ID", correlation_id)
         async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-            response = await client.post(url, json=payload, headers=headers)
+            response = await client.post(url, json=payload, headers=request_headers)
             response.raise_for_status()
             result: dict[str, Any] = response.json()
             return result

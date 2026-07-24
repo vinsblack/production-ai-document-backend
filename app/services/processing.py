@@ -9,6 +9,8 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.context import bound_context
+from app.core.telemetry import start_span
 from app.models.document import Document, DocumentStatus
 from app.models.processing_job import JobStatus, ProcessingJob
 from app.providers.base import DocumentAIProvider
@@ -43,8 +45,21 @@ class DocumentProcessor:
         self.metrics = metrics
         self.worker_id = worker_id
 
-    async def process(self, job_id: uuid.UUID) -> ProcessingOutcome:
-        claimed = await self._claim(job_id)
+    async def process(
+        self,
+        job_id: uuid.UUID,
+        correlation_id: str | None = None,
+    ) -> ProcessingOutcome:
+        with bound_context(correlation_id=correlation_id):
+            return await self._process(job_id)
+
+    async def _process(self, job_id: uuid.UUID) -> ProcessingOutcome:
+        with start_span("document.worker.claim", {"job.operation": "claim"}) as span:
+            claimed = await self._claim(job_id)
+            span.set_attribute(
+                "job.claim.outcome",
+                "claimed" if claimed is not None else "not_claimed",
+            )
         if claimed is None:
             return ProcessingOutcome(processed=False)
         job, document = claimed
@@ -66,9 +81,13 @@ class DocumentProcessor:
             async with asyncio.timeout(self.settings.job_timeout_seconds):
                 if document.content is None:
                     raise ValueError("Document content is unavailable.")
-                candidate = await self.provider.extract_document(
-                    document.content, document.filename, document.content_type
-                )
+                with start_span(
+                    "document.ai.extract",
+                    {"document.provider": self.provider.name},
+                ):
+                    candidate = await self.provider.extract_document(
+                        document.content, document.filename, document.content_type
+                    )
                 validation = validate_extraction(
                     candidate, self.settings.validation_tolerance
                 )
@@ -78,31 +97,35 @@ class DocumentProcessor:
             self.metrics.jobs_processing.dec()
             self.metrics.processing_duration.observe(time.perf_counter() - started)
 
-        async with self.session_factory() as session:
-            persisted_job = await session.get(ProcessingJob, job.id)
-            persisted_document = await session.get(Document, document.id)
-            if (
-                persisted_job is None
-                or persisted_document is None
-                or persisted_job.status is not JobStatus.PROCESSING
-            ):
-                return ProcessingOutcome(processed=False)
-            persisted_document.extraction_result = candidate.model_dump(mode="json")
-            persisted_document.validation_result = validation.model_dump(mode="json")
-            persisted_document.error_message = None
-            persisted_document.status = (
-                DocumentStatus.COMPLETED
-                if validation.is_valid
-                else DocumentStatus.NEEDS_REVIEW
-            )
-            now = datetime.now(UTC)
-            persisted_job.status = JobStatus.COMPLETED
-            persisted_job.completed_at = now
-            persisted_job.heartbeat_at = now
-            persisted_job.next_retry_at = None
-            persisted_job.active_key = None
-            await session.commit()
-            terminal_status = persisted_document.status.value
+        with start_span(
+            "document.persistence",
+            {"persistence.operation": "complete_job"},
+        ):
+            async with self.session_factory() as session:
+                persisted_job = await session.get(ProcessingJob, job.id)
+                persisted_document = await session.get(Document, document.id)
+                if (
+                    persisted_job is None
+                    or persisted_document is None
+                    or persisted_job.status is not JobStatus.PROCESSING
+                ):
+                    return ProcessingOutcome(processed=False)
+                persisted_document.extraction_result = candidate.model_dump(mode="json")
+                persisted_document.validation_result = validation.model_dump(mode="json")
+                persisted_document.error_message = None
+                persisted_document.status = (
+                    DocumentStatus.COMPLETED
+                    if validation.is_valid
+                    else DocumentStatus.NEEDS_REVIEW
+                )
+                now = datetime.now(UTC)
+                persisted_job.status = JobStatus.COMPLETED
+                persisted_job.completed_at = now
+                persisted_job.heartbeat_at = now
+                persisted_job.next_retry_at = None
+                persisted_job.active_key = None
+                await session.commit()
+                terminal_status = persisted_document.status.value
 
         self.metrics.jobs_completed.labels(status=terminal_status).inc()
         logger.info(
@@ -120,7 +143,11 @@ class DocumentProcessor:
         )
         if self.settings.webhooks_enabled and document.webhook_url:
             try:
-                queued = await self.queue.enqueue_webhook(document.id, job.id)
+                queued = await self.queue.enqueue_webhook(
+                    document.id,
+                    job.id,
+                    correlation_id=job.correlation_id,
+                )
             except Exception:
                 queued = False
             if not queued:
@@ -239,7 +266,11 @@ class DocumentProcessor:
             )
         if self.settings.webhooks_enabled and document.webhook_url:
             try:
-                await self.queue.enqueue_webhook(document.id, job.id)
+                await self.queue.enqueue_webhook(
+                    document.id,
+                    job.id,
+                    correlation_id=job.correlation_id,
+                )
             except Exception:
                 logger.warning(
                     "webhook_enqueue_failed",

@@ -10,6 +10,7 @@ from app.models.document import Document, DocumentStatus
 from app.models.processing_job import JobStatus, ProcessingJob
 from app.queue.client import ProcessingQueue
 from app.repositories.jobs import JobRepository
+from app.services.audit import AuditRecord, AuditService
 from app.services.metrics import ProcessingMetrics
 from app.services.retry_policy import retry_delay
 
@@ -90,6 +91,7 @@ class StaleJobRecoveryService:
             queued = await self.queue.enqueue_processing(
                 job.id,
                 queue_job_id=queue_job_id,
+                correlation_id=job.correlation_id,
             )
         except Exception:
             queued = False
@@ -119,11 +121,13 @@ class StaleJobRecoveryService:
                     "event": "stale_queued_job_enqueue_failed",
                     "document_id": str(document.id),
                     "job_id": str(job.id),
+                    "correlation_id": job.correlation_id,
                     "attempt": job.attempt_count,
                     "outcome": "QUEUED",
                     "retryable": True,
                 },
             )
+            await self._audit(job, "failure", "QUEUED_ENQUEUE_FAILED")
             return False
 
         self.metrics.jobs_retried.labels(error_type="STALE_QUEUED").inc()
@@ -133,10 +137,12 @@ class StaleJobRecoveryService:
                 "event": "stale_queued_job_recovered",
                 "document_id": str(document.id),
                 "job_id": str(job.id),
+                "correlation_id": job.correlation_id,
                 "attempt": job.attempt_count,
                 "outcome": "QUEUED",
             },
         )
+        await self._audit(job, "success", "QUEUED")
         return True
 
     @staticmethod
@@ -189,10 +195,12 @@ class StaleJobRecoveryService:
                     "event": "stale_job_recovered",
                     "document_id": str(document.id),
                     "job_id": str(job.id),
+                    "correlation_id": job.correlation_id,
                     "attempt": job.attempt_count,
                     "outcome": "FAILED",
                 },
             )
+            await self._audit(job, "success", "FAILED_MAX_ATTEMPTS")
             return True
 
         delay = retry_delay(self.settings.job_retry_base_seconds, job.attempt_count)
@@ -220,7 +228,10 @@ class StaleJobRecoveryService:
         await self.session.commit()
         try:
             queued = await self.queue.enqueue_processing(
-                job.id, defer_seconds=delay, queue_job_id=queue_job_id
+                job.id,
+                defer_seconds=delay,
+                queue_job_id=queue_job_id,
+                correlation_id=job.correlation_id,
             )
         except Exception:
             queued = False
@@ -241,6 +252,7 @@ class StaleJobRecoveryService:
             if restored.rowcount == 1:
                 document.status = DocumentStatus.PROCESSING
                 await self.session.commit()
+            await self._audit(job, "failure", "PROCESSING_ENQUEUE_FAILED")
             return False
         self.metrics.jobs_retried.labels(error_type="STALE_JOB_RECOVERED").inc()
         logger.warning(
@@ -249,8 +261,29 @@ class StaleJobRecoveryService:
                 "event": "stale_job_recovered",
                 "document_id": str(document.id),
                 "job_id": str(job.id),
+                "correlation_id": job.correlation_id,
                 "attempt": job.attempt_count,
                 "outcome": "RETRY_SCHEDULED",
             },
         )
+        await self._audit(job, "success", "RETRY_SCHEDULED")
         return True
+
+    async def _audit(
+        self,
+        job: ProcessingJob,
+        result: str,
+        outcome: str,
+    ) -> None:
+        await AuditService(self.session, self.metrics).record(
+            AuditRecord(
+                actor_type="system",
+                authentication_method="internal",
+                action="job.stale_recovery",
+                result=result,
+                target_type="processing_job",
+                target_id=str(job.id),
+                correlation_id=job.correlation_id,
+                metadata={"outcome": outcome},
+            )
+        )

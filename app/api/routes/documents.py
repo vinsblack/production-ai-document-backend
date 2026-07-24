@@ -15,6 +15,7 @@ from app.core.exceptions import DocumentNotFoundError
 from app.repositories.documents import DocumentRepository
 from app.schemas.document import DocumentList, DocumentRead
 from app.schemas.job import SubmissionResponse
+from app.services.audit import AuditRecord, AuditService
 from app.services.files import read_and_validate_upload
 from app.services.submission import DocumentSubmissionService
 
@@ -31,7 +32,7 @@ async def upload_document(
     settings: SettingsDep,
     queue: QueueDep,
     metrics: MetricsDep,
-    _principal: PrincipalDep,
+    principal: PrincipalDep,
     webhook_url: Annotated[str | None, Form()] = None,
 ) -> SubmissionResponse:
     content = await read_and_validate_upload(file, settings.max_upload_size_bytes)
@@ -40,11 +41,26 @@ async def upload_document(
         file.filename or "document",
         file.content_type or "application/octet-stream",
         webhook_url,
+        request.state.correlation_id,
     )
     request.state.document_id = str(result.document.id)
     request.state.provider = result.document.provider
     request.state.job_id = str(result.job.id) if result.job else None
     request.state.cache_hit = result.cached
+    await AuditService(session, metrics).record(
+        AuditRecord(
+            actor_type=principal.actor_type,
+            actor_id=principal.actor_id,
+            authentication_method=principal.authentication_method,
+            action="document.submit",
+            result="success",
+            target_type="document",
+            target_id=str(result.document.id),
+            correlation_id=request.state.correlation_id,
+            source_ip=request.client.host if request.client else None,
+            metadata={"cached": result.cached},
+        )
+    )
     return SubmissionResponse(
         document_id=result.document.id,
         job_id=result.job.id if result.job else None,
@@ -74,14 +90,30 @@ async def get_document(
 )
 async def retry_document(
     document_id: uuid.UUID,
+    request: Request,
     session: SessionDep,
     settings: SettingsDep,
     queue: QueueDep,
     metrics: MetricsDep,
-    _principal: OperatorPrincipalDep,
+    principal: OperatorPrincipalDep,
 ) -> SubmissionResponse:
     result = await DocumentSubmissionService(session, queue, settings, metrics).retry(
-        document_id
+        document_id,
+        request.state.correlation_id,
+    )
+    await AuditService(session, metrics).record(
+        AuditRecord(
+            actor_type=principal.actor_type,
+            actor_id=principal.actor_id,
+            authentication_method=principal.authentication_method,
+            action="document.retry",
+            result="success",
+            target_type="document",
+            target_id=str(result.document.id),
+            correlation_id=request.state.correlation_id,
+            source_ip=request.client.host if request.client else None,
+            metadata={"job_id": str(result.job.id) if result.job else None},
+        )
     )
     return SubmissionResponse(
         document_id=result.document.id,

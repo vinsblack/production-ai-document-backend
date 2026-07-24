@@ -83,7 +83,7 @@ async def test_concurrent_duplicate_submissions_create_one_document_and_job(
     assert len(fake_queue.processing_jobs) == 1
 
 
-async def test_enqueue_failure_is_compensated_in_database(
+async def test_enqueue_failure_remains_recoverable_in_database(
     session_factory,
     fake_queue: FakeQueueClient,
     settings: Settings,
@@ -96,9 +96,12 @@ async def test_enqueue_failure_is_compensated_in_database(
         document = await session.scalar(select(Document))
         job = await session.scalar(select(ProcessingJob))
         assert document and job
-        assert document.status is DocumentStatus.FAILED
-        assert job.status is JobStatus.FAILED
-        assert job.active_key is None
+        assert document.status is DocumentStatus.RECEIVED
+        assert document.error_message is None
+        assert job.status is JobStatus.QUEUED
+        assert job.attempt_count == 0
+        assert job.error_code == "QUEUE_ENQUEUE_DEFERRED"
+        assert job.active_key == str(document.id)
 
 
 async def test_manual_retry_creates_new_job_and_blocks_duplicate(

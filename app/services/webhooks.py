@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.core.context import get_correlation_id
 from app.core.exceptions import InvalidWebhookUrlError
 
 
@@ -33,10 +34,14 @@ class WebhookService:
 
     async def deliver(self, url: str, payload: dict[str, Any]) -> None:
         try:
+            headers = {}
+            correlation_id = get_correlation_id()
+            if correlation_id is not None:
+                headers["X-Correlation-ID"] = correlation_id
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds, follow_redirects=False
             ) as client:
-                response = await client.post(url, json=payload)
+                response = await client.post(url, json=payload, headers=headers)
                 response.raise_for_status()
         except httpx.HTTPError as exc:
             raise WebhookDeliveryError("Webhook delivery failed.") from exc

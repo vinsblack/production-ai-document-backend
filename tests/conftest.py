@@ -6,7 +6,12 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_principal, get_metrics, get_queue_client
+from app.api.dependencies import (
+    get_current_principal,
+    get_metrics,
+    get_queue_client,
+    get_rate_limiter,
+)
 from app.core.config import Settings, get_settings
 from app.core.principal import Principal
 from app.db.base import Base
@@ -15,6 +20,7 @@ from app.main import app
 from app.models.security import UserRole
 from app.queue.client import FakeQueueClient
 from app.services.metrics import ProcessingMetrics
+from app.services.rate_limit import FakeRateLimiter
 
 
 @pytest.fixture
@@ -43,6 +49,11 @@ def test_metrics() -> ProcessingMetrics:
 
 
 @pytest.fixture
+def fake_rate_limiter(settings: Settings) -> FakeRateLimiter:
+    return FakeRateLimiter(settings)
+
+
+@pytest.fixture
 async def session_factory(settings: Settings):
     database_url = settings.database_url
     engine, factory = create_engine_and_factory(database_url)
@@ -58,6 +69,7 @@ async def anonymous_client(
     session_factory,
     fake_queue: FakeQueueClient,
     test_metrics: ProcessingMetrics,
+    fake_rate_limiter: FakeRateLimiter,
 ) -> AsyncIterator[AsyncClient]:
     async def session_override() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:
@@ -67,6 +79,7 @@ async def anonymous_client(
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_queue_client] = lambda: fake_queue
     app.dependency_overrides[get_metrics] = lambda: test_metrics
+    app.dependency_overrides[get_rate_limiter] = lambda: fake_rate_limiter
     async with AsyncClient(
         transport=ASGITransport(app=app, raise_app_exceptions=False),
         base_url="http://test",

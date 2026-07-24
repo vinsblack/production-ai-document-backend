@@ -138,3 +138,14 @@ class ApiKeyNotFoundDomainError(DomainError):
     def __init__(self) -> None:
         super().__init__("API_KEY_NOT_FOUND", "The requested API key was not found.", 404)
 
+
+class RateLimitExceededError(DomainError):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(
+            "RATE_LIMIT_EXCEEDED",
+            "Too many requests. Retry after the indicated interval.",
+            429,
+            details={"retry_after": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
+

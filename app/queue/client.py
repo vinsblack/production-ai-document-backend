@@ -6,6 +6,7 @@ from arq.connections import ArqRedis, RedisSettings
 
 from app.core.config import Settings
 from app.core.exceptions import QueueUnavailableError
+from app.core.telemetry import inject_trace_context
 
 
 class ProcessingQueue(Protocol):
@@ -15,9 +16,16 @@ class ProcessingQueue(Protocol):
         *,
         defer_seconds: float = 0,
         queue_job_id: str | None = None,
+        correlation_id: str | None = None,
     ) -> bool: ...
 
-    async def enqueue_webhook(self, document_id: uuid.UUID, job_id: uuid.UUID) -> bool: ...
+    async def enqueue_webhook(
+        self,
+        document_id: uuid.UUID,
+        job_id: uuid.UUID,
+        *,
+        correlation_id: str | None = None,
+    ) -> bool: ...
 
     async def ping(self) -> bool: ...
 
@@ -44,12 +52,17 @@ class ArqQueueClient:
         *,
         defer_seconds: float = 0,
         queue_job_id: str | None = None,
+        correlation_id: str | None = None,
     ) -> bool:
         try:
             redis = await self._pool()
+            arguments = [str(job_id)]
+            trace_context = inject_trace_context()
+            if correlation_id is not None or trace_context is not None:
+                arguments.extend([correlation_id, trace_context])
             job = await redis.enqueue_job(
                 "process_document_job",
-                str(job_id),
+                *arguments,
                 _job_id=queue_job_id or str(job_id),
                 _queue_name=self.settings.job_queue_name,
                 _defer_by=defer_seconds or None,
@@ -60,13 +73,22 @@ class ArqQueueClient:
         except Exception as exc:
             raise QueueUnavailableError() from exc
 
-    async def enqueue_webhook(self, document_id: uuid.UUID, job_id: uuid.UUID) -> bool:
+    async def enqueue_webhook(
+        self,
+        document_id: uuid.UUID,
+        job_id: uuid.UUID,
+        *,
+        correlation_id: str | None = None,
+    ) -> bool:
         try:
             redis = await self._pool()
+            arguments = [str(document_id), str(job_id)]
+            trace_context = inject_trace_context()
+            if correlation_id is not None or trace_context is not None:
+                arguments.extend([correlation_id, trace_context])
             job = await redis.enqueue_job(
                 "deliver_webhook_job",
-                str(document_id),
-                str(job_id),
+                *arguments,
                 _job_id=f"webhook:{job_id}",
                 _queue_name=self.settings.job_queue_name,
             )
@@ -94,7 +116,9 @@ class FakeQueueClient:
     def __init__(self) -> None:
         self.processing_jobs: list[tuple[uuid.UUID, float]] = []
         self.processing_queue_job_ids: list[str | None] = []
+        self.processing_correlation_ids: list[str | None] = []
         self.webhook_jobs: list[tuple[uuid.UUID, uuid.UUID]] = []
+        self.webhook_correlation_ids: list[str | None] = []
         self.available = True
 
     async def enqueue_processing(
@@ -103,17 +127,26 @@ class FakeQueueClient:
         *,
         defer_seconds: float = 0,
         queue_job_id: str | None = None,
+        correlation_id: str | None = None,
     ) -> bool:
         if not self.available:
             raise QueueUnavailableError()
         self.processing_jobs.append((job_id, defer_seconds))
         self.processing_queue_job_ids.append(queue_job_id)
+        self.processing_correlation_ids.append(correlation_id)
         return True
 
-    async def enqueue_webhook(self, document_id: uuid.UUID, job_id: uuid.UUID) -> bool:
+    async def enqueue_webhook(
+        self,
+        document_id: uuid.UUID,
+        job_id: uuid.UUID,
+        *,
+        correlation_id: str | None = None,
+    ) -> bool:
         if not self.available:
             raise QueueUnavailableError()
         self.webhook_jobs.append((document_id, job_id))
+        self.webhook_correlation_ids.append(correlation_id)
         return True
 
     async def ping(self) -> bool:

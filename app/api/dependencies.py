@@ -8,7 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.context import set_actor_context
-from app.core.exceptions import AuthenticationRequiredError, AuthorizationDeniedError
+from app.core.exceptions import (
+    AuthenticationRequiredError,
+    AuthorizationDeniedError,
+    RateLimitExceededError,
+)
 from app.core.principal import Principal
 from app.core.security import TokenValidationError, decode_token
 from app.db.session import get_db_session
@@ -19,6 +23,7 @@ from app.queue.client import ArqQueueClient, ProcessingQueue
 from app.repositories.security import UserRepository
 from app.services.api_keys import ApiKeyService, InvalidApiKeyError
 from app.services.metrics import ProcessingMetrics, metrics
+from app.services.rate_limit import RateLimiter, RedisRateLimiter
 
 logger = logging.getLogger("app.authentication")
 
@@ -46,6 +51,14 @@ def get_metrics() -> ProcessingMetrics:
 
 
 MetricsDep = Annotated[ProcessingMetrics, Depends(get_metrics)]
+
+
+@lru_cache
+def get_rate_limiter() -> RedisRateLimiter:
+    return RedisRateLimiter(get_settings())
+
+
+RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 
 oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl="/api/v1/auth/token",
@@ -117,11 +130,47 @@ def _bind_principal(request: Request, principal: Principal) -> Principal:
     return principal
 
 
+async def enforce_anonymous_rate_limit(
+    request: Request,
+    settings: SettingsDep,
+    metrics: MetricsDep,
+    rate_limiter: RateLimiterDep,
+) -> None:
+    source_ip = request.client.host if request.client else "unknown"
+    decision = await rate_limiter.check(
+        identity_type="anonymous",
+        identifier=f"{source_ip}:{request.url.path}",
+        limit=settings.rate_limit_anonymous_requests,
+    )
+    if not decision.allowed:
+        metrics.rate_limit_rejections.labels(identity_type="anonymous").inc()
+        raise RateLimitExceededError(decision.retry_after)
+
+
+async def get_rate_limited_principal(
+    settings: SettingsDep,
+    metrics: MetricsDep,
+    rate_limiter: RateLimiterDep,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> Principal:
+    decision = await rate_limiter.check(
+        identity_type=principal.actor_type,
+        identifier=principal.actor_id,
+        limit=settings.rate_limit_authenticated_requests,
+    )
+    if not decision.allowed:
+        metrics.rate_limit_rejections.labels(
+            identity_type=principal.actor_type
+        ).inc()
+        raise RateLimitExceededError(decision.retry_after)
+    return principal
+
+
 def require_roles(*accepted_roles: UserRole):
     accepted = frozenset(accepted_roles)
 
     async def dependency(
-        principal: Annotated[Principal, Depends(get_current_principal)],
+        principal: Annotated[Principal, Depends(get_rate_limited_principal)],
     ) -> Principal:
         if principal.role not in accepted:
             raise AuthorizationDeniedError()
@@ -131,14 +180,15 @@ def require_roles(*accepted_roles: UserRole):
 
 
 async def get_current_user_principal(
-    principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_rate_limited_principal)],
 ) -> Principal:
     if principal.actor_type != "user":
         raise AuthorizationDeniedError()
     return principal
 
 
-PrincipalDep = Annotated[Principal, Depends(get_current_principal)]
+AnonymousRateLimitDep = Annotated[None, Depends(enforce_anonymous_rate_limit)]
+PrincipalDep = Annotated[Principal, Depends(get_rate_limited_principal)]
 UserPrincipalDep = Annotated[Principal, Depends(get_current_user_principal)]
 AdminPrincipalDep = Annotated[
     Principal,

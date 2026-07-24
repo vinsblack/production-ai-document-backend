@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 
 from app.core.security import create_token, decode_token
-from app.models.security import AuditEvent, User, UserRole
+from app.models.security import AuditEvent, RefreshToken, User, UserRole
 from app.services.auth import AuthenticationService
 
 PASSWORD = "Strong-test-password-123!"
@@ -48,6 +48,12 @@ async def test_login_refresh_rotation_and_current_user(
     assert access_claims.role is UserRole.ADMIN
     assert refresh_claims.sub == user.id
     assert tokens["access_token"] != tokens["refresh_token"]
+    assert user.password_hash.startswith("$argon2")
+    async with session_factory() as session:
+        persisted_refresh = await session.scalar(select(RefreshToken))
+        assert persisted_refresh
+        assert persisted_refresh.token_digest != tokens["refresh_token"]
+        assert tokens["refresh_token"] not in persisted_refresh.token_digest
 
     me = await anonymous_client.get(
         "/api/v1/auth/me",

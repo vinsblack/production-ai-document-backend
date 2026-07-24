@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 DEVELOPMENT_JWT_SECRET = "development-only-jwt-secret-change-me-0123456789"
 DEVELOPMENT_API_KEY_PEPPER = "development-only-api-key-pepper-change-me-0123456789"
@@ -69,6 +71,21 @@ class Settings(BaseSettings):
     def validate_redis_url(cls, value: str) -> str:
         if not value.startswith(("redis://", "rediss://")):
             raise ValueError("REDIS_URL must use redis:// or rediss://")
+        return value
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        try:
+            url = make_url(value)
+        except ArgumentError as exc:
+            raise ValueError("DATABASE_URL is not a valid SQLAlchemy URL") from exc
+        if url.drivername not in {"sqlite+aiosqlite", "postgresql+asyncpg"}:
+            raise ValueError(
+                "DATABASE_URL must use sqlite+aiosqlite:// or postgresql+asyncpg://"
+            )
+        if url.drivername == "postgresql+asyncpg" and not url.database:
+            raise ValueError("PostgreSQL DATABASE_URL must name a database")
         return value
 
     @field_validator("jwt_issuer", "jwt_audience", "otel_service_name")

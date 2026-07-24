@@ -38,6 +38,7 @@ async def processing_job(
         await session.commit()
     queue.processing_jobs.clear()
     queue.processing_queue_job_ids.clear()
+    queue.processing_correlation_ids.clear()
     return submitted
 
 
@@ -63,6 +64,7 @@ async def queued_job(
         await session.commit()
     queue.processing_jobs.clear()
     queue.processing_queue_job_ids.clear()
+    queue.processing_correlation_ids.clear()
     return submitted, queued_at
 
 

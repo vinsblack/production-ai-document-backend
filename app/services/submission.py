@@ -13,6 +13,7 @@ from app.core.exceptions import (
     QueueUnavailableError,
     RetryNotAllowedError,
 )
+from app.core.telemetry import start_span
 from app.models.document import Document, DocumentStatus
 from app.models.processing_job import JobStatus, ProcessingJob
 from app.queue.client import ProcessingQueue
@@ -52,6 +53,7 @@ class DocumentSubmissionService:
         filename: str,
         content_type: str,
         webhook_url: str | None = None,
+        correlation_id: str | None = None,
     ) -> SubmissionResult:
         self.metrics.documents_uploaded.inc()
         digest = hashlib.sha256(content).hexdigest()
@@ -85,36 +87,48 @@ class DocumentSubmissionService:
             id=job_id,
             document_id=document_id,
             queue_job_id=str(job_id),
+            correlation_id=correlation_id,
             active_key=str(document_id),
             status=JobStatus.QUEUED,
             attempt_count=0,
             max_attempts=self.settings.job_max_attempts,
             queued_at=now,
         )
-        self.session.add_all([document, job])
-        try:
-            await self.session.commit()
-        except IntegrityError:
-            await self.session.rollback()
-            existing = await self.documents.get_by_sha256(digest)
-            if existing is None:
-                raise
-            logger.info(
-                "document_deduplicated",
-                extra={
-                    "event": "document_deduplicated",
-                    "document_id": str(existing.id),
-                    "provider": existing.provider,
-                },
-            )
-            return await self._cached(existing)
+        with start_span(
+            "document.accepted",
+            {"document.provider": self.settings.ai_provider},
+        ):
+            self.session.add_all([document, job])
+            try:
+                await self.session.commit()
+            except IntegrityError:
+                await self.session.rollback()
+                existing = await self.documents.get_by_sha256(digest)
+                if existing is None:
+                    raise
+                logger.info(
+                    "document_deduplicated",
+                    extra={
+                        "event": "document_deduplicated",
+                        "document_id": str(existing.id),
+                        "provider": existing.provider,
+                    },
+                )
+                return await self._cached(existing)
 
         try:
-            queued = await self.queue.enqueue_processing(job.id)
+            with start_span(
+                "document.job.queued",
+                {"queue.operation": "enqueue", "document.provider": document.provider},
+            ):
+                queued = await self.queue.enqueue_processing(
+                    job.id,
+                    correlation_id=correlation_id,
+                )
             if not queued:
                 raise QueueUnavailableError()
         except Exception as exc:
-            await self._mark_enqueue_failed(document.id, job.id)
+            await self._mark_enqueue_deferred(document.id, job.id)
             if isinstance(exc, QueueUnavailableError):
                 raise
             raise QueueUnavailableError() from exc
@@ -130,7 +144,11 @@ class DocumentSubmissionService:
         )
         return SubmissionResult(document=document, job=job, cached=False)
 
-    async def retry(self, document_id: uuid.UUID) -> SubmissionResult:
+    async def retry(
+        self,
+        document_id: uuid.UUID,
+        correlation_id: str | None = None,
+    ) -> SubmissionResult:
         document = await self.documents.get(document_id)
         if document is None:
             raise DocumentNotFoundError()
@@ -144,6 +162,7 @@ class DocumentSubmissionService:
             id=job_id,
             document_id=document.id,
             queue_job_id=str(job_id),
+            correlation_id=correlation_id,
             active_key=str(document.id),
             status=JobStatus.QUEUED,
             attempt_count=0,
@@ -159,10 +178,17 @@ class DocumentSubmissionService:
             await self.session.rollback()
             raise RetryNotAllowedError("A processing job is already active.") from exc
         try:
-            if not await self.queue.enqueue_processing(job.id):
-                raise QueueUnavailableError()
+            with start_span(
+                "document.job.queued",
+                {"queue.operation": "retry", "document.provider": document.provider},
+            ):
+                if not await self.queue.enqueue_processing(
+                    job.id,
+                    correlation_id=correlation_id,
+                ):
+                    raise QueueUnavailableError()
         except Exception as exc:
-            await self._mark_enqueue_failed(document.id, job.id)
+            await self._mark_enqueue_deferred(document.id, job.id)
             if isinstance(exc, QueueUnavailableError):
                 raise
             raise QueueUnavailableError() from exc
@@ -188,19 +214,27 @@ class DocumentSubmissionService:
             job = await self.jobs.latest_for_document(document.id)
         return SubmissionResult(document=document, job=job, cached=True)
 
-    async def _mark_enqueue_failed(
+    async def _mark_enqueue_deferred(
         self, document_id: uuid.UUID, job_id: uuid.UUID
     ) -> None:
         document = await self.documents.get(document_id)
         job = await self.jobs.get(job_id)
-        now = datetime.now(UTC)
         if document is not None:
-            document.status = DocumentStatus.FAILED
-            document.error_message = "The processing queue is unavailable."
+            document.status = DocumentStatus.RECEIVED
+            document.error_message = None
         if job is not None:
-            job.status = JobStatus.FAILED
-            job.error_code = "QUEUE_UNAVAILABLE"
-            job.error_message = "The processing queue is unavailable."
-            job.completed_at = now
-            job.active_key = None
+            job.status = JobStatus.QUEUED
+            job.error_code = "QUEUE_ENQUEUE_DEFERRED"
+            job.error_message = "Queue delivery will be retried by stale-job recovery."
         await self.session.commit()
+        logger.warning(
+            "job_enqueue_deferred",
+            extra={
+                "event": "job_enqueue_deferred",
+                "document_id": str(document_id),
+                "job_id": str(job_id),
+                "provider": document.provider if document is not None else None,
+                "outcome": "QUEUED",
+                "retryable": True,
+            },
+        )

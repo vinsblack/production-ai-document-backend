@@ -55,6 +55,7 @@ class FakeWebhookClient:
     observed_timeout: float | None = None
     observed_follow_redirects: bool | None = None
     observed_payload: dict[str, Any] | None = None
+    observed_headers: dict[str, str] | None = None
 
     def __init__(self, timeout: float, follow_redirects: bool) -> None:
         type(self).observed_timeout = timeout
@@ -66,9 +67,15 @@ class FakeWebhookClient:
     async def __aexit__(self, *args: object) -> None:
         return None
 
-    async def post(self, url: str, json: dict[str, Any]) -> FakeWebhookResponse:
+    async def post(
+        self,
+        url: str,
+        json: dict[str, Any],
+        headers: dict[str, str],
+    ) -> FakeWebhookResponse:
         del url
         type(self).observed_payload = json
+        type(self).observed_headers = headers
         return FakeWebhookResponse(self.status_code)
 
 

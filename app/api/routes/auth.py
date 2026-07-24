@@ -4,7 +4,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from fastapi.security import OAuth2PasswordRequestForm
 
-from app.api.dependencies import MetricsDep, SessionDep, SettingsDep, UserPrincipalDep
+from app.api.dependencies import (
+    AnonymousRateLimitDep,
+    MetricsDep,
+    SessionDep,
+    SettingsDep,
+    UserPrincipalDep,
+)
 from app.core.exceptions import AuthenticationRequiredError
 from app.models.security import User
 from app.schemas.auth import RefreshTokenRequest, TokenPair, UserRead
@@ -41,6 +47,7 @@ async def login(
     session: SessionDep,
     settings: SettingsDep,
     metrics: MetricsDep,
+    _rate_limit: AnonymousRateLimitDep,
 ) -> TokenPair:
     service = AuthenticationService(session, settings)
     correlation_id, source_ip = _request_context(request)
@@ -99,6 +106,7 @@ async def refresh_access_token(
     session: SessionDep,
     settings: SettingsDep,
     metrics: MetricsDep,
+    _rate_limit: AnonymousRateLimitDep,
 ) -> TokenPair:
     correlation_id, source_ip = _request_context(request)
     try:
