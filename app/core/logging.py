@@ -20,7 +20,13 @@ class JsonFormatter(logging.Formatter):
             "status_code",
             "duration_ms",
             "document_id",
+            "job_id",
+            "attempt",
+            "worker_id",
             "provider",
+            "event",
+            "outcome",
+            "retryable",
         ):
             value = getattr(record, key, None)
             if value is not None:

@@ -36,6 +36,43 @@ class ProviderExecutionError(DomainError):
         super().__init__("PROVIDER_ERROR", message, 502)
 
 
+class RetryableProviderError(ProviderExecutionError):
+    pass
+
+
+class ProviderTimeoutError(RetryableProviderError):
+    def __init__(self) -> None:
+        DomainError.__init__(self, "PROVIDER_TIMEOUT", "The AI provider timed out.", 504)
+
+
+class ProviderRateLimitedError(RetryableProviderError):
+    def __init__(self) -> None:
+        DomainError.__init__(
+            self, "PROVIDER_RATE_LIMITED", "The AI provider rate limit was reached.", 503
+        )
+
+
+class ProviderUnavailableError(RetryableProviderError):
+    def __init__(self) -> None:
+        DomainError.__init__(
+            self, "PROVIDER_UNAVAILABLE", "The AI provider is temporarily unavailable.", 503
+        )
+
+
+class ProviderAuthError(ProviderExecutionError):
+    def __init__(self) -> None:
+        DomainError.__init__(
+            self, "PROVIDER_AUTH_ERROR", "The AI provider rejected its credentials.", 503
+        )
+
+
+class ProviderInvalidResponseError(ProviderExecutionError):
+    def __init__(self) -> None:
+        DomainError.__init__(
+            self, "PROVIDER_INVALID_RESPONSE", "The AI provider returned an invalid response.", 502
+        )
+
+
 class ProviderConfigurationError(DomainError):
     def __init__(self, provider: str) -> None:
         super().__init__(
@@ -43,4 +80,36 @@ class ProviderConfigurationError(DomainError):
             f"The {provider} provider is not configured.",
             503,
         )
+
+
+class QueueUnavailableError(DomainError):
+    def __init__(self) -> None:
+        super().__init__("QUEUE_UNAVAILABLE", "The processing queue is unavailable.", 503)
+
+
+class JobNotFoundError(DomainError):
+    def __init__(self) -> None:
+        super().__init__("JOB_NOT_FOUND", "The requested processing job was not found.", 404)
+
+
+class RetryNotAllowedError(DomainError):
+    def __init__(
+        self,
+        message: str = "The document cannot be retried in its current state.",
+    ) -> None:
+        super().__init__("RETRY_NOT_ALLOWED", message, 409)
+
+
+class DependencyUnavailableError(DomainError):
+    def __init__(self) -> None:
+        super().__init__(
+            "DEPENDENCY_UNAVAILABLE",
+            "One or more required dependencies are unavailable.",
+            503,
+        )
+
+
+class InvalidWebhookUrlError(DomainError):
+    def __init__(self) -> None:
+        super().__init__("INVALID_WEBHOOK_URL", "The webhook URL is invalid.", 422)
 

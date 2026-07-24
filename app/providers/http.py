@@ -4,7 +4,14 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from app.core.exceptions import ProviderExecutionError
+from app.core.exceptions import (
+    ProviderAuthError,
+    ProviderExecutionError,
+    ProviderInvalidResponseError,
+    ProviderRateLimitedError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+)
 from app.schemas.extraction import ExtractionCandidate
 
 SYSTEM_PROMPT = (
@@ -47,7 +54,7 @@ class OpenAIProvider:
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise ProviderExecutionError() from exc
+            raise ProviderInvalidResponseError() from exc
         return _parse_candidate(content)
 
 
@@ -77,7 +84,7 @@ class AnthropicProvider:
         try:
             content = data["content"][0]["text"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise ProviderExecutionError() from exc
+            raise ProviderInvalidResponseError() from exc
         return _parse_candidate(content)
 
 
@@ -106,7 +113,7 @@ class GeminiProvider:
         try:
             content = data["candidates"][0]["content"]["parts"][0]["text"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise ProviderExecutionError() from exc
+            raise ProviderInvalidResponseError() from exc
         return _parse_candidate(content)
 
 
@@ -114,7 +121,7 @@ def _parse_candidate(content: str | bytes | bytearray) -> ExtractionCandidate:
     try:
         return ExtractionCandidate.model_validate_json(content)
     except (ValidationError, ValueError, TypeError) as exc:
-        raise ProviderExecutionError() from exc
+        raise ProviderInvalidResponseError() from exc
 
 
 async def _post_json(
@@ -129,5 +136,16 @@ async def _post_json(
             response.raise_for_status()
             result: dict[str, Any] = response.json()
             return result
-    except (httpx.HTTPError, KeyError, IndexError, json.JSONDecodeError, ValueError) as exc:
+    except httpx.TimeoutException as exc:
+        raise ProviderTimeoutError() from exc
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if status_code == 429:
+            raise ProviderRateLimitedError() from exc
+        if status_code in {500, 502, 503, 504}:
+            raise ProviderUnavailableError() from exc
+        if status_code in {401, 403}:
+            raise ProviderAuthError() from exc
         raise ProviderExecutionError() from exc
+    except (httpx.HTTPError, KeyError, IndexError, json.JSONDecodeError, ValueError) as exc:
+        raise ProviderInvalidResponseError() from exc
