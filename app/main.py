@@ -8,7 +8,9 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.api.dependencies import get_queue_client
 from app.api.router import api_router
+from app.api.routes import metrics
 from app.core.config import get_settings
 from app.core.exceptions import DomainError
 from app.core.logging import configure_logging
@@ -22,6 +24,9 @@ logger = logging.getLogger("app.requests")
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
+    if get_queue_client.cache_info().currsize:
+        await get_queue_client().close()
+        get_queue_client.cache_clear()
     await engine.dispose()
 
 
@@ -32,6 +37,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(api_router, prefix=settings.api_prefix)
+app.include_router(metrics.router)
 
 
 @app.middleware("http")
@@ -55,6 +61,7 @@ async def request_context(request: Request, call_next):  # type: ignore[no-untyp
                 "status_code": status_code,
                 "duration_ms": round((time.perf_counter() - start) * 1000, 2),
                 "document_id": getattr(request.state, "document_id", None),
+                "job_id": getattr(request.state, "job_id", None),
                 "provider": getattr(request.state, "provider", settings.ai_provider),
             },
         )
