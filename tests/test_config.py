@@ -66,3 +66,8 @@ def test_redis_url_is_validated() -> None:
 def test_stale_threshold_must_exceed_job_timeout() -> None:
     with pytest.raises(ValidationError):
         Settings(job_timeout_seconds=10, job_stale_after_seconds=10)
+
+
+def test_queued_stale_threshold_is_positive() -> None:
+    with pytest.raises(ValidationError):
+        Settings(job_queued_stale_after_seconds=0)

@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     job_max_attempts: int = Field(default=3, ge=1, le=20)
     job_timeout_seconds: int = Field(default=120, ge=1, le=3600)
     job_retry_base_seconds: float = Field(default=5.0, gt=0, le=3600)
+    job_queued_stale_after_seconds: int = Field(default=60, ge=1, le=86400)
     job_stale_after_seconds: int = Field(default=300, ge=1, le=86400)
     worker_health_ttl_seconds: int = Field(default=60, ge=5, le=3600)
     webhooks_enabled: bool = False

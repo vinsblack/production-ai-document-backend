@@ -6,6 +6,10 @@ The upload endpoint validates bytes, computes SHA-256, then commits one document
 one `QUEUED` job before enqueueing the job UUID. It returns HTTP 202 without invoking
 the provider.
 
+The database commit and Redis enqueue cannot form one transaction. If the API process
+stops after commit but before enqueue, the persistent `QUEUED` job is recovered after
+`JOB_QUEUED_STALE_AFTER_SECONDS`; it is not left waiting indefinitely.
+
 `documents.sha256` is unique. If two transactions race, the loser rolls back after
 `IntegrityError`, reloads the winning document and active job, and returns a cache
 hit. `processing_jobs.active_key` is also unique while non-null, preventing more than
@@ -56,8 +60,26 @@ both records to `FAILED`.
 ## Crash recovery
 
 The worker refreshes an expiring Redis heartbeat and runs stale recovery on a
-schedule. Recovery finds `PROCESSING` jobs whose database heartbeat is older than
-`JOB_STALE_AFTER_SECONDS` and conditionally updates each row:
+schedule. Recovery covers both sides of the database-to-queue boundary:
+
+- a `QUEUED` job older than `JOB_QUEUED_STALE_AFTER_SECONDS` may represent an API
+  crash before Redis enqueue;
+- a `PROCESSING` job with a heartbeat older than `JOB_STALE_AFTER_SECONDS` may
+  represent a stopped worker.
+
+The thresholds are intentionally separate: queue handoff should normally finish
+quickly, while provider execution is allowed to run for the configured job timeout.
+
+For a stale `QUEUED` job, recovery conditionally replaces `queued_at` with a fresh
+lease timestamp and assigns a deterministic UUID5 queue ID derived from the previous
+queue ID. The job stays `QUEUED`, the document stays `RECEIVED`, and `attempt_count`
+does not change. Concurrent recoveries can claim the same database version only
+once. If recovery itself stops before enqueue, its lease eventually becomes stale.
+If Redis rejects enqueue, the original stale timestamp is restored while the new
+queue ID is retained, making the next deterministic recovery ID both new and
+traceable.
+
+For a stale `PROCESSING` job, recovery conditionally updates each row:
 
 - if attempts remain, it persists `RETRY_SCHEDULED` and enqueues a uniquely named
   recovery attempt;

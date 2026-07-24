@@ -24,6 +24,7 @@ def settings(tmp_path: Path) -> Settings:
         max_upload_size_mb=1,
         job_retry_base_seconds=0.01,
         job_timeout_seconds=2,
+        job_queued_stale_after_seconds=5,
         job_stale_after_seconds=5,
     )
 

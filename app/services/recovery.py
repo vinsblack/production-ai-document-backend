@@ -30,17 +30,125 @@ class StaleJobRecoveryService:
         self.metrics = metrics
 
     async def recover(self) -> int:
-        cutoff = datetime.now(UTC) - timedelta(
+        now = datetime.now(UTC)
+        queued_cutoff = now - timedelta(
+            seconds=self.settings.job_queued_stale_after_seconds
+        )
+        processing_cutoff = now - timedelta(
             seconds=self.settings.job_stale_after_seconds
         )
-        stale_jobs = await JobRepository(self.session).stale(cutoff)
+        repository = JobRepository(self.session)
+        stale_queued = await repository.stale_queued(queued_cutoff)
+        stale_processing = await repository.stale_processing(processing_cutoff)
         recovered = 0
-        for stale in stale_jobs:
-            if await self._recover_one(stale.id, cutoff):
+        for stale in stale_queued:
+            if await self._recover_queued(stale.id):
+                recovered += 1
+        for stale in stale_processing:
+            if await self._recover_processing(stale.id, processing_cutoff):
                 recovered += 1
         return recovered
 
-    async def _recover_one(self, job_id: uuid.UUID, cutoff: datetime) -> bool:
+    async def _recover_queued(self, job_id: uuid.UUID) -> bool:
+        job = await self.session.get(ProcessingJob, job_id)
+        if (
+            job is None
+            or job.status is not JobStatus.QUEUED
+            or job.queued_at is None
+        ):
+            return False
+        document = await self.session.get(Document, job.document_id)
+        if document is None:
+            return False
+
+        previous_queued_at = job.queued_at
+        previous_queue_job_id = job.queue_job_id
+        claim_time = datetime.now(UTC)
+        queue_job_id = self._queued_recovery_id(job.id, previous_queue_job_id)
+        result = await self.session.execute(
+            update(ProcessingJob)
+            .where(
+                ProcessingJob.id == job.id,
+                ProcessingJob.status == JobStatus.QUEUED,
+                ProcessingJob.queued_at == previous_queued_at,
+                ProcessingJob.queue_job_id == previous_queue_job_id,
+            )
+            .values(
+                queued_at=claim_time,
+                queue_job_id=queue_job_id,
+                error_code="STALE_QUEUED_RECOVERY",
+                error_message="The queued job was reclaimed for delivery.",
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            await self.session.rollback()
+            return False
+        await self.session.commit()
+
+        try:
+            queued = await self.queue.enqueue_processing(
+                job.id,
+                queue_job_id=queue_job_id,
+            )
+        except Exception:
+            queued = False
+        if not queued:
+            restored = await self.session.execute(
+                update(ProcessingJob)
+                .where(
+                    ProcessingJob.id == job.id,
+                    ProcessingJob.status == JobStatus.QUEUED,
+                    ProcessingJob.queued_at == claim_time,
+                    ProcessingJob.queue_job_id == queue_job_id,
+                )
+                .values(
+                    queued_at=previous_queued_at,
+                    error_code="QUEUED_RECOVERY_ENQUEUE_FAILED",
+                    error_message="The processing queue is unavailable.",
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if restored.rowcount == 1:
+                await self.session.commit()
+            else:
+                await self.session.rollback()
+            logger.warning(
+                "stale_queued_job_enqueue_failed",
+                extra={
+                    "event": "stale_queued_job_enqueue_failed",
+                    "document_id": str(document.id),
+                    "job_id": str(job.id),
+                    "attempt": job.attempt_count,
+                    "outcome": "QUEUED",
+                    "retryable": True,
+                },
+            )
+            return False
+
+        self.metrics.jobs_retried.labels(error_type="STALE_QUEUED").inc()
+        logger.warning(
+            "stale_queued_job_recovered",
+            extra={
+                "event": "stale_queued_job_recovered",
+                "document_id": str(document.id),
+                "job_id": str(job.id),
+                "attempt": job.attempt_count,
+                "outcome": "QUEUED",
+            },
+        )
+        return True
+
+    @staticmethod
+    def _queued_recovery_id(
+        job_id: uuid.UUID, previous_queue_job_id: str | None
+    ) -> str:
+        seed = previous_queue_job_id or str(job_id)
+        return f"queued-recovery:{uuid.uuid5(job_id, seed)}"
+
+    async def _recover_processing(
+        self, job_id: uuid.UUID, cutoff: datetime
+    ) -> bool:
         job = await self.session.get(ProcessingJob, job_id)
         if (
             job is None

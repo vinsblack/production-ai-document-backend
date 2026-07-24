@@ -32,6 +32,17 @@ ARQ and per-worker Redis heartbeat keys. PostgreSQL and Redis use named volumes.
 API readiness deliberately does not require an active worker. Queue acceptance and
 worker capacity are separate operational signals.
 
+## Recovery thresholds
+
+- `JOB_QUEUED_STALE_AFTER_SECONDS` defaults to 60 seconds and detects jobs committed
+  by the API but not successfully handed to Redis.
+- `JOB_STALE_AFTER_SECONDS` defaults to 300 seconds and detects claimed jobs whose
+  worker heartbeat stopped. It must remain greater than `JOB_TIMEOUT_SECONDS`.
+
+Queued recovery refreshes `queued_at` as an expiring database lease. A Redis error
+restores the previous stale timestamp, so the next scheduled pass can try again
+without failing the document or consuming a processing attempt.
+
 ## Metrics
 
 `GET /metrics` exposes:
@@ -61,9 +72,10 @@ docker compose config --quiet
 ```
 
 For a stuck job, inspect its persisted status, attempts, `heartbeat_at`, and
-`next_retry_at`; do not edit Redis payloads. Stale recovery will reclaim eligible
-jobs. A `QUEUE_UNAVAILABLE` submission is persisted as failed and can be manually
-retried after Redis recovers.
+`queued_at`; do not edit Redis payloads. Stale recovery will re-enqueue eligible
+`QUEUED` jobs and reclaim eligible `PROCESSING` jobs. An enqueue error returned
+directly to the API is compensated as `FAILED`; a crash before enqueue is instead
+recovered automatically from its old `QUEUED` database record.
 
 Structured logs carry request, document, job, provider, attempt, worker, outcome,
 and duration context where available without including business payloads or secrets.

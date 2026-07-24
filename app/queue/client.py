@@ -93,6 +93,7 @@ class ArqQueueClient:
 class FakeQueueClient:
     def __init__(self) -> None:
         self.processing_jobs: list[tuple[uuid.UUID, float]] = []
+        self.processing_queue_job_ids: list[str | None] = []
         self.webhook_jobs: list[tuple[uuid.UUID, uuid.UUID]] = []
         self.available = True
 
@@ -105,8 +106,8 @@ class FakeQueueClient:
     ) -> bool:
         if not self.available:
             raise QueueUnavailableError()
-        del queue_job_id
         self.processing_jobs.append((job_id, defer_seconds))
+        self.processing_queue_job_ids.append(queue_job_id)
         return True
 
     async def enqueue_webhook(self, document_id: uuid.UUID, job_id: uuid.UUID) -> bool:

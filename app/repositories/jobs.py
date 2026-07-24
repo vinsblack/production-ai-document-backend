@@ -33,10 +33,17 @@ class JobRepository:
             .limit(1)
         )
 
-    async def stale(self, cutoff: datetime) -> list[ProcessingJob]:
+    async def stale_processing(self, cutoff: datetime) -> list[ProcessingJob]:
         query: Select[tuple[ProcessingJob]] = select(ProcessingJob).where(
             ProcessingJob.status == JobStatus.PROCESSING,
             ProcessingJob.heartbeat_at < cutoff,
+        )
+        return list((await self.session.scalars(query)).all())
+
+    async def stale_queued(self, cutoff: datetime) -> list[ProcessingJob]:
+        query: Select[tuple[ProcessingJob]] = select(ProcessingJob).where(
+            ProcessingJob.status == JobStatus.QUEUED,
+            ProcessingJob.queued_at < cutoff,
         )
         return list((await self.session.scalars(query)).all())
 
