@@ -1,0 +1,20 @@
+from typing import Annotated
+
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.db.session import get_db_session
+from app.providers.base import DocumentAIProvider
+from app.providers.factory import get_provider
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+SessionDep = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+def provider_dependency(settings: SettingsDep) -> DocumentAIProvider:
+    return get_provider(settings)
+
+
+ProviderDep = Annotated[DocumentAIProvider, Depends(provider_dependency)]
+

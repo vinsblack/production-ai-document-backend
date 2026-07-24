@@ -1,0 +1,3 @@
+INVALID_TOTAL
+Synthetic invoice fixture with an intentionally inconsistent total.
+
