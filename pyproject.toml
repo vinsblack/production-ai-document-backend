@@ -12,6 +12,7 @@ license = { text = "MIT" }
 dependencies = [
   "alembic>=1.13,<2",
   "aiosqlite>=0.20,<1",
+  "anyio>=4.4,<5",
   "arq>=0.28,<0.29",
   "asyncpg>=0.29,<1",
   "email-validator>=2.2,<3",

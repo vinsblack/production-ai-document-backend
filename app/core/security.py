@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+import anyio
 import jwt
 from pwdlib import PasswordHash
 from pydantic import BaseModel, ValidationError
@@ -52,6 +53,14 @@ def verify_password(value: str, encoded_hash: str) -> bool:
         return password_hash.verify(value, encoded_hash)
     except Exception:
         return False
+
+
+async def hash_password_async(value: str) -> str:
+    return await anyio.to_thread.run_sync(hash_password, value)
+
+
+async def verify_password_async(value: str, encoded_hash: str) -> bool:
+    return await anyio.to_thread.run_sync(verify_password, value, encoded_hash)
 
 
 def create_token(

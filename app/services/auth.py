@@ -13,10 +13,10 @@ from app.core.security import (
     TokenValidationError,
     create_token,
     decode_token,
-    hash_password,
+    hash_password_async,
     normalize_email,
     refresh_token_digest,
-    verify_password,
+    verify_password_async,
 )
 from app.models.security import RefreshToken, User, UserRole
 from app.repositories.security import RefreshTokenRepository, UserRepository, as_utc
@@ -46,7 +46,7 @@ class AuthenticationService:
     async def authenticate(self, email: str, password: str) -> User:
         user = await self.users.by_email(email)
         encoded_hash = user.password_hash if user is not None else DUMMY_PASSWORD_HASH
-        password_valid = verify_password(password, encoded_hash)
+        password_valid = await verify_password_async(password, encoded_hash)
         if user is None or not password_valid or not user.is_active:
             raise InvalidCredentialsError()
         return user
@@ -120,7 +120,7 @@ class AuthenticationService:
         user = User(
             id=uuid.uuid4(),
             email=normalize_email(str(validated_email)),
-            password_hash=hash_password(password),
+            password_hash=await hash_password_async(password),
             is_active=is_active,
             role=role,
         )

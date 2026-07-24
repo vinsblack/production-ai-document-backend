@@ -2,8 +2,11 @@
 
 ## Identity controls
 
-Passwords use pwdlib's recommended Argon2 configuration. There is no public
-registration endpoint; an initial user is created interactively with:
+Passwords use pwdlib's recommended Argon2 configuration. Request-time hashing and
+verification run in AnyIO's bounded worker-thread pool so the asynchronous API
+event loop remains responsive; malformed hashes still produce the same generic
+authentication failure. There is no public registration endpoint; an initial user
+is created interactively with:
 
 ```bash
 python -m app.cli create-user --email admin@example.com --role admin
