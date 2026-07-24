@@ -56,3 +56,13 @@ def test_provider_factory_injects_configured_timeout(
 def test_provider_timeout_is_validated() -> None:
     with pytest.raises(ValidationError):
         Settings(provider_timeout_seconds=0)
+
+
+def test_redis_url_is_validated() -> None:
+    with pytest.raises(ValidationError):
+        Settings(redis_url="http://localhost:6379")
+
+
+def test_stale_threshold_must_exceed_job_timeout() -> None:
+    with pytest.raises(ValidationError):
+        Settings(job_timeout_seconds=10, job_stale_after_seconds=10)
