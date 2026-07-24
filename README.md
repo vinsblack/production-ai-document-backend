@@ -1,33 +1,42 @@
 # Production AI Document Backend
 
-A production-oriented FastAPI service for asynchronous invoice extraction and
-deterministic validation. Uploads return immediately, persistent jobs run in a
-separate worker, and every result remains inspectable in the database.
+A production-oriented FastAPI service for authenticated, asynchronous invoice
+extraction and deterministic validation. PostgreSQL is the source of truth, Redis
+and ARQ provide background delivery, and every request can be followed through the
+API, worker, provider, persistence, recovery, and optional webhook stages.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    C[Client] -->|multipart upload| A[FastAPI API]
-    A -->|document + job| P[(PostgreSQL)]
-    A -->|job UUID only| R[(Redis / ARQ)]
-    R --> W[ARQ worker]
-    W -->|load and persist| P
-    W --> V[AI provider]
-    V --> D[Deterministic validator]
-    W -. optional terminal event .-> H[Webhook]
-    A --> M[Prometheus metrics]
+    C["User or service"] -->|"JWT or X-API-Key"| A["FastAPI + RBAC"]
+    A --> L["Redis rate limiter"]
+    A -->|"document + QUEUED job"| P[("PostgreSQL")]
+    A -->|"job ID + correlation/trace context"| Q[("Redis / ARQ")]
+    Q --> W["ARQ worker"]
+    W --> V["AI provider"]
+    V --> D["Deterministic validator"]
+    W --> P
+    W -. "terminal webhook" .-> H["External consumer"]
+    A --> AU[("Append-only audit events")]
+    A --> M["Prometheus metrics"]
+    A -. "OpenTelemetry" .-> O["OTLP collector (optional)"]
+    W -. "OpenTelemetry" .-> O
 ```
 
-The database is the source of truth for document and job state. Redis transports
-only job identifiers; document bytes and results are never placed in the queue.
-The API, worker, repositories, providers, and deterministic validation are isolated
-behind small interfaces. See [architecture](docs/architecture.md) and
-[asynchronous processing](docs/async-processing.md).
+Redis never carries document content. Database constraints, conditional claims,
+persisted attempts, and stale-job recovery protect the PostgreSQL-to-Redis handoff
+and worker execution. See [architecture](docs/architecture.md),
+[asynchronous processing](docs/async-processing.md), and
+[operations](docs/operations.md).
+
+## Technology
+
+Python 3.12, FastAPI, Pydantic Settings, SQLAlchemy asyncio, Alembic, PostgreSQL,
+Redis, ARQ, HTTPX, PyJWT, Argon2 via pwdlib, Prometheus, OpenTelemetry, Docker
+Compose, Ruff, Pytest, and GitHub Actions.
 
 ## Quick start
-
-Requires Python 3.12 and Redis.
 
 ```bash
 python -m venv .venv
@@ -35,17 +44,148 @@ python -m venv .venv
 python -m pip install -e ".[dev]"
 cp .env.example .env
 alembic upgrade head
+python -m app.cli create-user --email admin@example.com --role admin
 uvicorn app.main:app --reload
 ```
 
-In a second terminal:
+Run the worker in another terminal:
 
 ```bash
 python -m app.workers.document_worker
 ```
 
-Swagger is available at <http://localhost:8000/docs>. The default
-`AI_PROVIDER=mock` is deterministic, works offline, and requires no API key.
+Swagger is at <http://localhost:8000/docs>. The development-only `mock` provider
+works offline. There is intentionally no public registration endpoint; an initial
+administrator is provisioned through the interactive CLI after migrations.
+
+## Authentication and authorization
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant API
+    participant DB as PostgreSQL
+    Client->>API: POST /api/v1/auth/token (email + password)
+    API->>DB: verify active user and Argon2 hash
+    API-->>Client: short access token + refresh token
+    Client->>API: Bearer access token
+    API->>DB: validate active subject
+    API->>API: enforce admin/operator/service role
+    Client->>API: POST /api/v1/auth/refresh
+    API->>DB: rotate persisted token digest
+    API-->>Client: new token pair
+```
+
+Access tokens default to 15 minutes. Refresh tokens default to seven days, are
+stored only as SHA-256 digests, and are revoked when rotated. Tokens validate
+signature, issuer, audience, type, expiry, subject, and active user state. JWT
+payloads contain only identity and authorization claims.
+
+Roles are deliberately small:
+
+- `admin`: API-key administration, audit reads, and all document operations;
+- `operator`: document operations and manual retry;
+- `service`: ordinary document and job operations.
+
+Trusted integrations can use `X-API-Key`. Keys are returned only at creation,
+persisted as HMAC-SHA256 digests using `API_KEY_PEPPER`, associated with an active
+owner and role, and support revocation and last-used tracking.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/auth/token \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "username=admin@example.com&password=YOUR_PASSWORD"
+
+curl -X POST http://localhost:8000/api/v1/api-keys \
+  -H "Authorization: Bearer ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"invoice-ingestor","role":"service"}'
+```
+
+## API and processing
+
+Use either `Authorization: Bearer ...` or `X-API-Key: ...` on protected routes.
+
+```bash
+curl -F "file=@examples/valid_invoice.txt;type=text/plain" \
+  -H "Authorization: Bearer ACCESS_TOKEN" \
+  -H "X-Correlation-ID: client-operation-123" \
+  http://localhost:8000/api/v1/documents
+curl -H "Authorization: Bearer ACCESS_TOKEN" \
+  http://localhost:8000/api/v1/jobs/JOB_UUID
+curl -H "Authorization: Bearer ACCESS_TOKEN" \
+  http://localhost:8000/api/v1/documents/DOCUMENT_UUID
+```
+
+Submission returns `202 Accepted`. The document lifecycle is
+`RECEIVED → PROCESSING → COMPLETED`, `NEEDS_REVIEW`, or `FAILED`; the job lifecycle
+adds `QUEUED`, `RETRY_SCHEDULED`, and `CANCELLED`. A temporary Redis handoff failure
+leaves the job recoverable as `QUEUED` and the document as `RECEIVED`.
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant API
+    participant DB as PostgreSQL
+    participant Redis
+    participant Worker
+    Client->>API: authenticated upload + X-Correlation-ID
+    API->>DB: commit document and QUEUED job
+    API->>Redis: job ID + correlation ID + trace context
+    API-->>Client: 202 + X-Correlation-ID
+    Redis->>Worker: backward-compatible payload
+    Worker->>DB: conditional claim; increment attempt
+    Worker->>Worker: AI extraction + deterministic validation
+    Worker->>DB: persist result and terminal state
+```
+
+The worker alone increments `attempt_count`, at the successful database claim.
+`QUEUED` recovery never consumes an attempt or marks a document failed. See
+[provider integration](docs/provider-integration.md) and
+[webhooks](docs/webhooks.md).
+
+## Rate limiting, correlation, and audit
+
+Login and refresh are limited by source IP. Protected routes are limited separately
+by user or API-key identity. Redis keys are environment-namespaced and contain
+hashed identities. The default policy is deliberately **fail-open**: a Redis outage
+does not turn the rate limiter into a global API outage; the event is logged and
+readiness still fails. Rejections return HTTP 429 and `Retry-After`.
+
+A valid incoming `X-Correlation-ID` is accepted; otherwise the API generates one.
+It is returned as both `X-Correlation-ID` and legacy `X-Request-ID`, bound with
+`contextvars`, persisted on jobs, propagated through ARQ and outbound calls, and
+restored in worker logs. W3C trace context is propagated separately when tracing is
+enabled.
+
+Security-sensitive and business-critical actions are stored in `audit_events`.
+Login, refresh, API-key management, document submission/retry, and stale recovery
+are covered. Audit writes occur as best-effort transactions after the business
+transaction; failure is logged and metered without rolling back already committed
+business state. Passwords, tokens, raw API keys, document content, and provider
+payloads are never audit metadata.
+
+## Health and observability
+
+- `GET /health/live`: process liveness only; no dependency checks.
+- `GET /health/ready`: PostgreSQL and Redis readiness; HTTP 503 on failure.
+- `GET /health`: structured `healthy`, `degraded`, or `unhealthy` component status.
+- `GET /metrics`: Prometheus metrics with bounded labels.
+
+Legacy `/api/v1/health`, `/api/v1/ready`, and `/api/v1/readiness` remain available
+for backward compatibility.
+
+OpenTelemetry is opt-in with `OTEL_TRACING_ENABLED=true`. FastAPI, SQLAlchemy,
+Redis, HTTPX, worker execution, queueing, claims, extraction, persistence, recovery,
+and webhook delivery are traced. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to an OTLP/HTTP
+trace endpoint; leaving it empty keeps tracing local and requires no collector.
+Outbound trace URLs retain only network origins; authentication headers, document
+bodies, IDs used as metric labels, and secrets are not recorded.
+
+Prometheus includes authentication/API-key failures, rate-limit rejections,
+readiness and audit-write failures, HTTP latency, worker processing latency, job,
+provider, and webhook outcomes. No user, document, job, correlation, email, URL, or
+exception-message values are metric labels.
 
 ## Docker Compose
 
@@ -53,80 +193,53 @@ Swagger is available at <http://localhost:8000/docs>. The default
 docker compose up --build
 ```
 
-Compose starts API, worker, PostgreSQL, and persistent Redis. The API runs migrations
-before serving traffic. Only port 8000 is published; PostgreSQL and Redis remain on
-the private Compose network. Credentials are demonstration values and must be
-replaced outside local development.
+Compose is a development stack with demonstrative credentials and starts the API,
+worker, PostgreSQL, and persistent Redis. PostgreSQL and Redis stay on the private
+network. Replace all credentials, select a real provider, set
+`ENVIRONMENT=production`, and supply unique JWT/API-key secrets in a production
+deployment. Production validation rejects SQLite, debug mode, mock providers,
+missing provider keys, and development secrets.
 
-## API
+## Configuration
 
-```bash
-curl http://localhost:8000/api/v1/health
-curl http://localhost:8000/api/v1/readiness
-curl -F "file=@examples/valid_invoice.txt;type=text/plain" \
-  http://localhost:8000/api/v1/documents
-curl http://localhost:8000/api/v1/jobs/JOB_UUID
-curl http://localhost:8000/api/v1/documents/DOCUMENT_UUID
-curl -X POST http://localhost:8000/api/v1/documents/DOCUMENT_UUID/retry
-curl http://localhost:8000/metrics
-```
+Every setting is listed in [.env.example](.env.example) and documented in the
+[configuration reference](docs/configuration.md). Important groups include:
 
-`POST /api/v1/documents` returns `202 Accepted` with `document_id`, `job_id`,
-technical job `status`, and `cached`. A SHA-256 cache hit reuses the existing
-document and active job. The database uniqueness constraints and transaction
-conflict handling also prevent duplicates under concurrent requests.
+- identity: `JWT_*`, access/refresh lifetimes, `API_KEY_PEPPER`;
+- abuse controls: anonymous/authenticated limits, window, fail-open policy;
+- persistence/queue: database and Redis URLs, job timeouts and recovery thresholds;
+- tracing: enable flag, service name, optional OTLP endpoint;
+- providers/webhooks: provider key/model, timeouts, retry bounds;
+- application: environment, logging, API prefix, upload/validation bounds.
 
-The document lifecycle is `RECEIVED → PROCESSING → COMPLETED`, `NEEDS_REVIEW`, or
-`FAILED`. The technical job lifecycle is `QUEUED → PROCESSING → COMPLETED`, with
-`RETRY_SCHEDULED`, `FAILED`, and `CANCELLED` as additional states.
-`NEEDS_REVIEW` is a successful technical job: extraction ran, but deterministic
-checks found a mismatch.
+`JOB_QUEUED_STALE_AFTER_SECONDS` intentionally differs from
+`JOB_STALE_AFTER_SECONDS`; the latter must exceed `JOB_TIMEOUT_SECONDS`. Settings
+fail fast before an insecure production application or worker starts.
 
-## Reliability
-
-Temporary provider, timeout, and database connectivity failures use persisted
-exponential backoff. Permanent provider/schema errors fail immediately. A scheduled
-recovery task atomically reclaims stale `PROCESSING` jobs after the configured
-heartbeat threshold. Failed documents can be retried manually without deleting job
-history. Details and invariants are in [asynchronous processing](docs/async-processing.md).
-
-Optional terminal webhooks run as separate queue jobs and cannot change a completed
-document into a failure. See [webhooks](docs/webhooks.md).
-
-## Configuration and providers
-
-All settings come from environment variables or an ignored `.env`; application
-services never read the environment directly. Choose `mock`, `openai`, `anthropic`,
-or `gemini` with `AI_PROVIDER`. Remote providers require their corresponding key
-and model. See [.env.example](.env.example) and
-[provider integration](docs/provider-integration.md).
-
-## Operations and quality
-
-`GET /api/v1/health` is liveness only. `GET /api/v1/readiness` checks database and
-Redis and returns 503 if either is unavailable. `GET /metrics` exposes controlled-
-cardinality Prometheus counters, a processing gauge, and a duration histogram.
-Worker heartbeats are stored in Redis with a TTL.
+## Migrations, testing, and CI
 
 ```bash
-make check
+ruff check .
+pytest --cov=app --cov-report=term-missing
 alembic upgrade head
 alembic downgrade -1
 alembic upgrade head
 docker compose config --quiet
 ```
 
-CI uses Python 3.12, Ruff, Pytest, offline fakes, coverage enforcement, a migration
-round trip, and Compose validation. See [operations](docs/operations.md).
+CI runs the same offline checks on Python 3.12. Tests use SQLite, fake Redis/queue
+objects, mock HTTP, and an in-memory span exporter; neither live cloud providers nor
+an OpenTelemetry collector are required.
 
-## Security and known limits
+## Security considerations and known trade-offs
 
-The service limits and validates uploads, verifies PDF signatures, sanitizes errors,
-keeps secrets in environment configuration, avoids document bodies and secrets in
-logs, caps retries, and uses low-cardinality metric labels. Webhook schemes and
-hostnames are validated, but a production deployment still needs an egress allowlist
-or equivalent network SSRF protection.
+Passwords use Argon2 and raw service keys are not stored. Structured logging
+redacts common token/key/password forms, errors are sanitized, uploads are bounded,
+and remote provider credentials use headers rather than query strings.
 
-Sprint 2 deliberately defers authentication/authorization, malware scanning, OCR,
-object storage, full distributed tracing, advanced dead-letter queues, webhook HMAC
-signatures, complete SSRF allowlisting, and Kubernetes. See [security](docs/security.md).
+Current deliberate limits are documented in [security](docs/security.md): webhook
+URL checks are not complete SSRF protection; rate limiting is fixed-window and
+fail-open; audit delivery is best effort rather than an external immutable ledger;
+JWT signing currently uses a symmetric secret; document bytes remain in PostgreSQL;
+and webhook HMAC signing, malware scanning, OCR, object storage, and Kubernetes are
+outside this sprint.

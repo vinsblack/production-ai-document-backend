@@ -18,6 +18,11 @@ timeouts and map outcomes into retry policy:
   provider failures are not retried;
 - every persisted public message is sanitized and contains no response body.
 
+Outbound requests propagate `X-Correlation-ID` when one is active and are
+automatically traced when OpenTelemetry is enabled. Provider keys are sent only in
+headers (including Gemini's `x-goog-api-key`); outbound trace URLs retain only
+network origins, and authentication headers are not captured.
+
 The offline mock supports:
 
 - `VALID_INVOICE`: deterministic `COMPLETED`;

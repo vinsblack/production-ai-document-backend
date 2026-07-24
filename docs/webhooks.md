@@ -25,6 +25,10 @@ Delivery is a separate ARQ task with its own timeout and bounded exponential ret
 A delivery failure increments webhook metrics and is logged without the URL; it
 never changes a completed document or job to `FAILED`.
 
+`X-Correlation-ID` follows the document job into the webhook request. When tracing
+is enabled, the ARQ payload also carries W3C trace context and HTTPX emits the
+outbound client span. Trace URL attributes retain only the network origin.
+
 URLs must use HTTP or HTTPS, include a hostname, and contain no embedded username or
 password. Redirects are disabled. These are baseline protections, not complete SSRF
 defense. Production needs a destination allowlist or egress proxy, IP/range controls,
