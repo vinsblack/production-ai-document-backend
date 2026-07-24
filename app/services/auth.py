@@ -84,7 +84,13 @@ class AuthenticationService:
             raise InvalidCredentialsError()
 
         pair = self._new_pair(user)
-        persisted.revoked_at = now
+        consumed = await self.refresh_tokens.consume_if_active(
+            persisted.id,
+            consumed_at=now,
+        )
+        if not consumed:
+            await self.session.rollback()
+            raise InvalidCredentialsError()
         self.session.add(
             RefreshToken(
                 user_id=user.id,
@@ -93,7 +99,11 @@ class AuthenticationService:
                 expires_at=pair.refresh.expires_at,
             )
         )
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
         return user, pair
 
     async def create_user(

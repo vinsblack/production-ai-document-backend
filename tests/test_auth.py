@@ -1,8 +1,10 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
-from app.core.security import create_token, decode_token
+from app.core.security import create_token, decode_token, refresh_token_digest
 from app.models.security import AuditEvent, RefreshToken, User, UserRole
 from app.services.auth import AuthenticationService
 
@@ -135,6 +137,85 @@ async def test_token_type_expiration_and_disabled_subject_are_validated(
         headers={"Authorization": f"Bearer {tokens['access_token']}"},
     )
     assert disabled_response.status_code == 401
+    disabled_refresh = await anonymous_client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": tokens["refresh_token"]},
+    )
+    assert disabled_refresh.status_code == 401
+
+
+async def test_expired_and_unpersisted_refresh_tokens_are_rejected(
+    anonymous_client,
+    session_factory,
+    settings,
+) -> None:
+    user = await create_user(session_factory, settings)
+    expired = create_token(
+        user,
+        "refresh",
+        settings,
+        now=datetime.now(UTC) - timedelta(days=settings.refresh_token_expire_days + 1),
+    )
+    async with session_factory() as session:
+        session.add(
+            RefreshToken(
+                user_id=user.id,
+                jti=expired.jti,
+                token_digest=refresh_token_digest(expired.value),
+                expires_at=expired.expires_at,
+            )
+        )
+        await session.commit()
+    expired_response = await anonymous_client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": expired.value},
+    )
+    assert expired_response.status_code == 401
+
+    unpersisted = create_token(user, "refresh", settings)
+    unpersisted_response = await anonymous_client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": unpersisted.value},
+    )
+    assert unpersisted_response.status_code == 401
+
+
+async def test_refresh_rotation_rolls_back_consumption_when_insert_fails(
+    session_factory,
+    settings,
+    monkeypatch,
+) -> None:
+    async with session_factory() as session:
+        service = AuthenticationService(session, settings)
+        user = await service.create_user(
+            "rollback@example.com",
+            PASSWORD,
+            UserRole.ADMIN,
+        )
+        original_pair = await service.issue_tokens(user)
+        colliding_pair = service._new_pair(user)
+        session.add(
+            RefreshToken(
+                user_id=user.id,
+                jti=colliding_pair.refresh.jti,
+                token_digest=refresh_token_digest(colliding_pair.refresh.value),
+                expires_at=colliding_pair.refresh.expires_at,
+            )
+        )
+        await session.commit()
+        monkeypatch.setattr(service, "_new_pair", lambda _: colliding_pair)
+
+        with pytest.raises(IntegrityError):
+            await service.rotate_refresh_token(original_pair.refresh.value)
+
+        original_token = await session.scalar(
+            select(RefreshToken).where(
+                RefreshToken.token_digest
+                == refresh_token_digest(original_pair.refresh.value)
+            )
+        )
+        assert original_token is not None
+        assert original_token.revoked_at is None
 
 
 async def test_missing_authentication_and_role_restriction(

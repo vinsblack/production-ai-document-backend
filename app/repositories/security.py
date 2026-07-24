@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import normalize_email
@@ -29,6 +29,24 @@ class RefreshTokenRepository:
         return await self.session.scalar(
             select(RefreshToken).where(RefreshToken.token_digest == digest)
         )
+
+    async def consume_if_active(
+        self,
+        token_id: uuid.UUID,
+        *,
+        consumed_at: datetime,
+    ) -> bool:
+        result = await self.session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.id == token_id,
+                RefreshToken.revoked_at.is_(None),
+                RefreshToken.expires_at > consumed_at,
+            )
+            .values(revoked_at=consumed_at)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
 
 
 class ApiKeyRepository:
