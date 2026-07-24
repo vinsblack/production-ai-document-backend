@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, Mock
 
 from app.core.context import bound_context, get_actor_id, get_correlation_id
 from app.core.logging import JsonFormatter
+from app.db.session import get_db_session
+from app.main import app
 from app.models.processing_job import ProcessingJob
 from app.queue.client import FakeQueueClient
 from app.services.metrics import ProcessingMetrics
@@ -38,15 +40,43 @@ async def test_generated_and_accepted_correlation_id(client) -> None:
 
 
 async def test_concurrent_request_correlation_isolation(client) -> None:
-    async def request(correlation_id: str) -> str:
-        response = await client.get(
-            "/health/live",
-            headers={"X-Correlation-ID": correlation_id},
-        )
-        return response.headers["x-correlation-id"]
+    original_override = app.dependency_overrides[get_db_session]
+    both_inside_dependency = asyncio.Event()
+    arrival_lock = asyncio.Lock()
+    observed_contexts: list[str | None] = []
+    arrivals = 0
 
-    values = await asyncio.gather(request("trace-one"), request("trace-two"))
-    assert values == ["trace-one", "trace-two"]
+    async def synchronized_session_override():
+        nonlocal arrivals
+        async for session in original_override():
+            observed_contexts.append(get_correlation_id())
+            async with arrival_lock:
+                arrivals += 1
+                if arrivals == 2:
+                    both_inside_dependency.set()
+            async with asyncio.timeout(1):
+                await both_inside_dependency.wait()
+            yield session
+
+    app.dependency_overrides[get_db_session] = synchronized_session_override
+    try:
+        first, second = await asyncio.gather(
+            client.get(
+                "/health/ready",
+                headers={"X-Correlation-ID": "trace-one"},
+            ),
+            client.get(
+                "/health/ready",
+                headers={"X-Correlation-ID": "trace-two"},
+            ),
+        )
+    finally:
+        app.dependency_overrides[get_db_session] = original_override
+
+    assert first.headers["x-correlation-id"] == "trace-one"
+    assert second.headers["x-correlation-id"] == "trace-two"
+    assert sorted(observed_contexts) == ["trace-one", "trace-two"]
+    assert get_correlation_id() is None
 
 
 def test_structured_logging_context_and_secret_redaction() -> None:
