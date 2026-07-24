@@ -58,6 +58,37 @@ def test_provider_timeout_is_validated() -> None:
         Settings(provider_timeout_seconds=0)
 
 
+@pytest.mark.parametrize(
+    "environment",
+    ["development", "test", "staging"],
+)
+def test_health_timeouts_are_configurable_in_every_nonproduction_environment(
+    environment: str,
+) -> None:
+    configured = Settings(
+        _env_file=None,
+        environment=environment,
+        health_postgres_timeout_seconds=1.25,
+        health_redis_timeout_seconds=2.5,
+    )
+    assert configured.health_postgres_timeout_seconds == 1.25
+    assert configured.health_redis_timeout_seconds == 2.5
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"health_postgres_timeout_seconds": 0},
+        {"health_redis_timeout_seconds": 0},
+        {"health_postgres_timeout_seconds": 31},
+        {"health_redis_timeout_seconds": 31},
+    ],
+)
+def test_health_timeouts_are_bounded(overrides) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **overrides)
+
+
 def test_redis_url_is_validated() -> None:
     with pytest.raises(ValidationError):
         Settings(redis_url="http://localhost:6379")
@@ -96,9 +127,13 @@ def test_valid_production_configuration() -> None:
     configured = production_settings(
         otel_tracing_enabled=True,
         otel_exporter_otlp_endpoint="http://collector:4318/v1/traces",
+        health_postgres_timeout_seconds=1.5,
+        health_redis_timeout_seconds=2.5,
     )
     assert configured.environment == "production"
     assert configured.otel_tracing_enabled is True
+    assert configured.health_postgres_timeout_seconds == 1.5
+    assert configured.health_redis_timeout_seconds == 2.5
 
 
 @pytest.mark.parametrize(

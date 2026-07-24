@@ -12,6 +12,8 @@ dependency injection; they do not read environment variables directly.
 | `DEBUG` | `false` | FastAPI debug mode; forbidden in production |
 | `API_PREFIX` | `/api/v1` | Versioned application route prefix |
 | `DATABASE_URL` | SQLite development URL | Async SQLAlchemy SQLite or PostgreSQL URL; production requires PostgreSQL |
+| `HEALTH_POSTGRES_TIMEOUT_SECONDS` | `2` | PostgreSQL readiness-probe deadline; greater than 0 and at most 30 seconds |
+| `HEALTH_REDIS_TIMEOUT_SECONDS` | `2` | Redis readiness-probe deadline; greater than 0 and at most 30 seconds |
 | `LOG_LEVEL` | `INFO` | Root structured-log severity |
 | `JWT_SECRET` | development-only value | HMAC signing secret; production requires a unique value of at least 32 characters |
 | `JWT_ALGORITHM` | `HS256` | Allowed JWT signing algorithm |
@@ -53,3 +55,8 @@ Production validation rejects debug mode, SQLite, demonstrative JWT/API-key
 secrets, mock providers, missing selected-provider credentials, malformed URLs,
 invalid numeric bounds, and inconsistent token/job lifetimes. Secret values belong
 in a deployment secret manager and must never be committed.
+
+The two health deadlines are validated identically in development, test, staging,
+and production. Keep them short enough for the platform readiness deadline; a
+timeout is reported as an unavailable component without exposing the connection
+URL or the underlying exception.

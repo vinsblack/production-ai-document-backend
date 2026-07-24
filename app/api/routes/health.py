@@ -1,7 +1,9 @@
+import asyncio
+
 from fastapi import APIRouter, Response, status
 from sqlalchemy import text
 
-from app.api.dependencies import MetricsDep, QueueDep, SessionDep
+from app.api.dependencies import MetricsDep, QueueDep, SessionDep, SettingsDep
 from app.core.exceptions import DependencyUnavailableError
 from app.schemas.health import DependencyHealth, HealthStatus
 
@@ -13,17 +15,20 @@ async def _dependency_health(
     session: SessionDep,
     queue: QueueDep,
     metrics: MetricsDep,
+    settings: SettingsDep,
 ) -> dict[str, DependencyHealth]:
     components: dict[str, DependencyHealth] = {}
     try:
-        await session.execute(text("SELECT 1"))
+        async with asyncio.timeout(settings.health_postgres_timeout_seconds):
+            await session.execute(text("SELECT 1"))
     except Exception:
         components["database"] = DependencyHealth(status="unavailable")
         metrics.readiness_failures.labels(dependency="database").inc()
     else:
         components["database"] = DependencyHealth(status="ok")
     try:
-        await queue.ping()
+        async with asyncio.timeout(settings.health_redis_timeout_seconds):
+            await queue.ping()
     except Exception:
         components["redis"] = DependencyHealth(status="unavailable")
         metrics.readiness_failures.labels(dependency="redis").inc()
@@ -43,8 +48,9 @@ async def readiness(
     session: SessionDep,
     queue: QueueDep,
     metrics: MetricsDep,
+    settings: SettingsDep,
 ) -> HealthStatus:
-    components = await _dependency_health(session, queue, metrics)
+    components = await _dependency_health(session, queue, metrics, settings)
     ready = all(component.status == "ok" for component in components.values())
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -60,8 +66,9 @@ async def detailed_health(
     session: SessionDep,
     queue: QueueDep,
     metrics: MetricsDep,
+    settings: SettingsDep,
 ) -> HealthStatus:
-    components = await _dependency_health(session, queue, metrics)
+    components = await _dependency_health(session, queue, metrics, settings)
     available = sum(component.status == "ok" for component in components.values())
     if available == len(components):
         overall = "healthy"
@@ -85,16 +92,10 @@ async def ready(
     session: SessionDep,
     queue: QueueDep,
     metrics: MetricsDep,
+    settings: SettingsDep,
 ) -> dict[str, str]:
-    try:
-        await session.execute(text("SELECT 1"))
-    except Exception as exc:
-        metrics.readiness_failures.labels(dependency="database").inc()
-        raise DependencyUnavailableError() from exc
-    try:
-        await queue.ping()
-    except Exception as exc:
-        metrics.readiness_failures.labels(dependency="redis").inc()
-        raise DependencyUnavailableError() from exc
+    components = await _dependency_health(session, queue, metrics, settings)
+    if any(component.status != "ok" for component in components.values()):
+        raise DependencyUnavailableError()
     return {"status": "ready", "database": "ok", "redis": "ok"}
 

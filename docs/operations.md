@@ -35,6 +35,12 @@ ARQ and per-worker Redis heartbeat keys. PostgreSQL and Redis use named volumes.
 API readiness deliberately does not require an active worker. Queue acceptance and
 worker capacity are separate operational signals.
 
+PostgreSQL and Redis probes have independent deadlines, configured with
+`HEALTH_POSTGRES_TIMEOUT_SECONDS` and `HEALTH_REDIS_TIMEOUT_SECONDS` (2 seconds
+each by default). A failed or timed-out probe increments the same bounded
+dependency metric and returns only `unavailable`; liveness never waits for either
+dependency.
+
 ## Recovery thresholds
 
 - `JOB_QUEUED_STALE_AFTER_SECONDS` defaults to 60 seconds and detects jobs committed
