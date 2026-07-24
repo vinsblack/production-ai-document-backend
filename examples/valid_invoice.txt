@@ -1,0 +1,3 @@
+VALID_INVOICE
+Synthetic invoice fixture for local demonstrations only.
+
