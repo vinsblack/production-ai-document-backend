@@ -42,6 +42,7 @@ class ProcessingJob(Base):
         ForeignKey("documents.id", ondelete="CASCADE"), index=True
     )
     queue_job_id: Mapped[str | None] = mapped_column(String(100), unique=True, nullable=True)
+    correlation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     active_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
     status: Mapped[JobStatus] = mapped_column(
         Enum(JobStatus, native_enum=False), default=JobStatus.QUEUED

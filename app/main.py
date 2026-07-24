@@ -71,6 +71,7 @@ async def request_context(request: Request, call_next):  # type: ignore[no-untyp
 async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,
+        headers=exc.headers,
         content={
             "error": {
                 "code": exc.code,

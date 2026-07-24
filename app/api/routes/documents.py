@@ -3,7 +3,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile, status
 
-from app.api.dependencies import MetricsDep, QueueDep, SessionDep, SettingsDep
+from app.api.dependencies import (
+    MetricsDep,
+    OperatorPrincipalDep,
+    PrincipalDep,
+    QueueDep,
+    SessionDep,
+    SettingsDep,
+)
 from app.core.exceptions import DocumentNotFoundError
 from app.repositories.documents import DocumentRepository
 from app.schemas.document import DocumentList, DocumentRead
@@ -24,6 +31,7 @@ async def upload_document(
     settings: SettingsDep,
     queue: QueueDep,
     metrics: MetricsDep,
+    _principal: PrincipalDep,
     webhook_url: Annotated[str | None, Form()] = None,
 ) -> SubmissionResponse:
     content = await read_and_validate_upload(file, settings.max_upload_size_bytes)
@@ -50,7 +58,9 @@ async def upload_document(
 
 
 @router.get("/{document_id}", response_model=DocumentRead)
-async def get_document(document_id: uuid.UUID, session: SessionDep) -> DocumentRead:
+async def get_document(
+    document_id: uuid.UUID, session: SessionDep, _principal: PrincipalDep
+) -> DocumentRead:
     document = await DocumentRepository(session).get(document_id)
     if document is None:
         raise DocumentNotFoundError()
@@ -68,6 +78,7 @@ async def retry_document(
     settings: SettingsDep,
     queue: QueueDep,
     metrics: MetricsDep,
+    _principal: OperatorPrincipalDep,
 ) -> SubmissionResponse:
     result = await DocumentSubmissionService(session, queue, settings, metrics).retry(
         document_id
@@ -83,6 +94,7 @@ async def retry_document(
 @router.get("", response_model=DocumentList)
 async def list_documents(
     session: SessionDep,
+    _principal: PrincipalDep,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> DocumentList:

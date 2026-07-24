@@ -1,3 +1,4 @@
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -5,11 +6,13 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_metrics, get_queue_client
+from app.api.dependencies import get_current_principal, get_metrics, get_queue_client
 from app.core.config import Settings, get_settings
+from app.core.principal import Principal
 from app.db.base import Base
 from app.db.session import create_engine_and_factory, get_db_session
 from app.main import app
+from app.models.security import UserRole
 from app.queue.client import FakeQueueClient
 from app.services.metrics import ProcessingMetrics
 
@@ -50,7 +53,7 @@ async def session_factory(settings: Settings):
 
 
 @pytest.fixture
-async def client(
+async def anonymous_client(
     settings: Settings,
     session_factory,
     fake_queue: FakeQueueClient,
@@ -70,4 +73,20 @@ async def client(
     ) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def client(anonymous_client: AsyncClient) -> AsyncIterator[AsyncClient]:
+    principal = Principal(
+        actor_type="user",
+        actor_id=str(uuid.uuid4()),
+        user_id=uuid.uuid4(),
+        role=UserRole.ADMIN,
+        authentication_method="jwt",
+    )
+    app.dependency_overrides[get_current_principal] = lambda: principal
+    try:
+        yield anonymous_client
+    finally:
+        app.dependency_overrides.pop(get_current_principal, None)
 
