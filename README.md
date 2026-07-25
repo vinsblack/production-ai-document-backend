@@ -227,9 +227,17 @@ alembic upgrade head
 docker compose config --quiet
 ```
 
-CI runs the same offline checks on Python 3.12. Tests use SQLite, fake Redis/queue
-objects, mock HTTP, and an in-memory span exporter; neither live cloud providers nor
-an OpenTelemetry collector are required.
+CI provides two complementary levels of validation:
+
+- **Offline validation** runs on Python 3.12 with SQLite, mocked HTTP, fake Redis
+  and queue implementations, and an in-memory OpenTelemetry exporter. These tests
+  are deterministic and do not contact external AI providers.
+- **Integration validation** runs against real PostgreSQL 16 and Redis 7 services.
+  It validates Alembic migrations, refresh-token concurrency, Redis Lua scripts,
+  TTL behavior, and compatibility with the infrastructure used in deployment.
+
+No test requires an external AI provider, so the complete pipeline remains fully
+reproducible.
 
 ## Security considerations and known trade-offs
 
