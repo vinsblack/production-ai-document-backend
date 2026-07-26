@@ -28,6 +28,7 @@ dependencies = [
   "prometheus-client>=0.21,<1",
   "pydantic-settings>=2.5,<3",
   "pwdlib[argon2]>=0.3,<1",
+  "pypdf>=5.1,<7",
   "PyJWT>=2.12,<3",
   "python-multipart>=0.0.9,<1",
   "redis>=5,<6",

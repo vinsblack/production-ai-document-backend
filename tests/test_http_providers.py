@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from test_text_extraction import build_pdf
 
 from app.core.exceptions import (
+    DocumentTextExtractionError,
     ProviderAuthError,
     ProviderExecutionError,
     ProviderInvalidResponseError,
@@ -157,9 +159,7 @@ class FakeAsyncClient:
     async def __aexit__(self, *args: object) -> None:
         return None
 
-    async def post(
-        self, url: str, json: dict[str, Any], headers: dict[str, str]
-    ) -> FakeResponse:
+    async def post(self, url: str, json: dict[str, Any], headers: dict[str, str]) -> FakeResponse:
         del url, json, headers
         if self.post_error:
             raise self.post_error
@@ -201,3 +201,53 @@ async def test_post_json_maps_transport_and_response_errors(
     with pytest.raises(expected_error):
         await _post_json("https://provider.invalid", {}, {}, 2.0)
 
+
+@pytest.mark.parametrize(
+    ("provider", "response"),
+    [
+        (
+            OpenAIProvider("openai-key", "openai-model", 12.0),
+            {"choices": [{"message": {"content": candidate_json()}}]},
+        ),
+        (
+            AnthropicProvider("anthropic-key", "anthropic-model", 13.0),
+            {"content": [{"text": candidate_json()}]},
+        ),
+        (
+            GeminiProvider("gemini-key", "gemini-model", 14.0),
+            {"candidates": [{"content": {"parts": [{"text": candidate_json()}]}}]},
+        ),
+    ],
+)
+async def test_http_provider_sends_pdf_text_layer_not_raw_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: OpenAIProvider | AnthropicProvider | GeminiProvider,
+    response: dict[str, Any],
+) -> None:
+    # Arrange
+    post_json = AsyncMock(return_value=response)
+    monkeypatch.setattr(provider_http, "_post_json", post_json)
+    pdf = build_pdf("FATTURA NUMERO 12345")
+
+    # Act
+    await provider.extract_document(pdf, "invoice.pdf", "application/pdf")
+
+    # Assert
+    _, payload, _, _ = post_json.await_args.args
+    sent = json.dumps(payload)
+    assert "FATTURA NUMERO 12345" in sent
+    assert "%PDF-" not in sent
+
+
+async def test_http_provider_rejects_scanned_pdf_without_calling_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange — a PDF with no text layer must not cost a paid provider call
+    post_json = AsyncMock()
+    monkeypatch.setattr(provider_http, "_post_json", post_json)
+    provider = OpenAIProvider("openai-key", "openai-model", 12.0)
+
+    # Act / Assert
+    with pytest.raises(DocumentTextExtractionError):
+        await provider.extract_document(build_pdf(""), "scan.pdf", "application/pdf")
+    post_json.assert_not_awaited()
