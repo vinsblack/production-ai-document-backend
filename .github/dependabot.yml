@@ -1,16 +1,18 @@
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    groups:
-      # One PR per ecosystem keeps the queue readable; every dependency in
-      # pyproject.toml carries an upper bound, so batched bumps stay reviewable.
-      python-dependencies:
-        patterns: ["*"]
-
+  # GitHub Actions only, deliberately.
+  #
+  # The pip ecosystem is left out because this project has no lockfile: the
+  # Dockerfile installs from pyproject.toml, so the upper bounds on every
+  # dependency *are* the pinning mechanism. Without a lockfile Dependabot cannot
+  # bump a version — it can only widen a ceiling (redis <6 to <9, and so on),
+  # which trades reproducible deploys for nothing. Widening a bound stays a
+  # deliberate, one-dependency-at-a-time decision.
+  #
+  # This does not disable Dependabot *security* alerts or security updates:
+  # those are repository settings, independent of this file.
+  #
+  # Add the pip ecosystem back once a lockfile (uv or pip-tools) exists.
   - package-ecosystem: github-actions
     directory: /
     schedule:
