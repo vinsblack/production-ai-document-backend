@@ -7,6 +7,7 @@ from app.core.exceptions import (
     ProviderUnavailableError,
 )
 from app.schemas.extraction import ExtractionCandidate, LineItem
+from app.services.text_extraction import document_text
 
 
 class MockDocumentAIProvider:
@@ -19,7 +20,8 @@ class MockDocumentAIProvider:
         self, content: bytes, filename: str, content_type: str
     ) -> ExtractionCandidate:
         del filename, content_type
-        marker = content.decode("utf-8", errors="ignore").upper()
+        # Same text the HTTP providers see, so a PDF behaves identically here.
+        marker = document_text(content).upper()
         self._calls[content] = self._calls.get(content, 0) + 1
         if "TRANSIENT_ERROR_THEN_SUCCESS" in marker and self._calls[content] == 1:
             raise ProviderUnavailableError()
@@ -49,4 +51,3 @@ class MockDocumentAIProvider:
             ],
             confidence=Decimal("0.99"),
         )
-

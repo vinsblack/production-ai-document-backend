@@ -1,6 +1,7 @@
 import pytest
 
-from app.core.exceptions import DocumentTextExtractionError
+from app.core.exceptions import DocumentTextExtractionError, ProviderTimeoutError
+from app.providers.mock import MockDocumentAIProvider
 from app.services.retry_policy import is_retryable_exception
 from app.services.text_extraction import MAX_TEXT_CHARS, document_text
 
@@ -108,6 +109,29 @@ def test_honours_explicit_max_chars() -> None:
 
     # Assert
     assert result == "abcd"
+
+
+async def test_mock_provider_reads_behaviour_markers_from_a_pdf_text_layer() -> None:
+    # Arrange — the development provider must see the same text the real ones do,
+    # otherwise a PDF behaves differently against mock than against a real provider
+    provider = MockDocumentAIProvider()
+    pdf = build_pdf("PROVIDER_TIMEOUT")
+
+    # Act / Assert
+    with pytest.raises(ProviderTimeoutError):
+        await provider.extract_document(pdf, "invoice.pdf", "application/pdf")
+
+
+async def test_mock_provider_extracts_from_a_pdf_without_markers() -> None:
+    # Arrange
+    provider = MockDocumentAIProvider()
+    pdf = build_pdf("FATTURA NUMERO 12345")
+
+    # Act
+    candidate = await provider.extract_document(pdf, "invoice.pdf", "application/pdf")
+
+    # Assert
+    assert candidate.invoice_number == "INV-SYNTH-001"
 
 
 def test_extraction_error_is_not_retryable() -> None:

@@ -10,6 +10,11 @@ extraction and deterministic validation. PostgreSQL is the source of truth, Redi
 and ARQ provide background delivery, and every request can be followed through the
 API, worker, provider, persistence, recovery, and optional webhook stages.
 
+A real end-to-end run — PDF submitted, job completed, validated JSON stored, and a
+scan rejected terminally — is transcribed in [demo](docs/demo.md) and reproducible
+in two commands with `./scripts/demo.sh`. It uses the `mock` provider, so it needs
+no API key.
+
 ## Document input
 
 | Input | Supported |
