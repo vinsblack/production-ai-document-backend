@@ -51,6 +51,10 @@ and Redis 7 that exercises migrations, refresh-token concurrency, Lua scripts, a
 TTLs ([`ci.yml:11`](.github/workflows/ci.yml#L11) ·
 [`ci.yml:39`](.github/workflows/ci.yml#L39)). No test calls an AI provider.
 
+The first of those is written up in full — the three windows where a job disappears,
+the fixes that do not work, and the compare-and-swap that makes two recovery sweeps
+safe — in [The PostgreSQL→Redis handoff problem](docs/postgres-redis-handoff.md).
+
 ## Overview
 
 A production-oriented FastAPI service for authenticated, asynchronous invoice
