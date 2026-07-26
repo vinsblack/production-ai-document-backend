@@ -22,6 +22,19 @@ once; PostgreSQL stores only an indexed prefix and an HMAC-SHA256 digest keyed b
 `API_KEY_PEPPER`. Keys have an owner, role, active flag, revocation timestamp, and
 last-used timestamp. Disabling the owner also denies the key.
 
+HMAC-SHA256 rather than a slow KDF is deliberate here, and the distinction from the
+password path above matters. An API key is server-generated with 256 bits of
+entropy (`secrets.token_urlsafe(32)`), so it is not brute-forceable regardless of
+how fast the digest is; a memory-hard KDF would add its full cost to *every*
+authenticated request while buying nothing against that entropy. Passwords are
+different — low-entropy and human-chosen — which is why they use Argon2.
+
+CodeQL's `py/weak-sensitive-data-hashing` flags `api_key_digest` as high severity
+because its taint analysis labels any string reaching a hash as a password. The
+alert is dismissed as a false positive on those grounds. If key generation in
+`app/core/security.py` ever stops being high-entropy and server-side, the dismissal
+stops being valid and this paragraph is wrong.
+
 Protected document/job routes accept either Bearer JWT or `X-API-Key`, but reject
 ambiguous dual credentials. Administrative key management and audit reads require
 `admin`; manual retry accepts `admin` or `operator`. Health and metrics remain
