@@ -5,6 +5,54 @@
 [![Python](https://img.shields.io/badge/python-3.12-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+An asynchronous document pipeline built so that a job cannot be silently lost, with
+the failure paths tested rather than described. Invoice extraction is the worked
+example.
+
+## What's interesting here
+
+Four things that are easy to get wrong, each with the code and the test that proves
+it.
+
+**A job survives a Redis outage.** The document and its `QUEUED` job are committed
+to PostgreSQL first. The Redis enqueue happens afterwards, and when it fails the
+handoff is only marked deferred — the job stays recoverable instead of vanishing
+([`submission.py:130`](app/services/submission.py#L130) ·
+[`test_enqueue_failure_remains_recoverable_in_database`](tests/test_submission.py#L86)).
+Recovery re-enqueues stale `QUEUED` jobs **without consuming an attempt**, and only
+once under concurrency ([`recovery.py:33`](app/services/recovery.py#L33) ·
+[`test_stale_queued_job_is_reenqueued_without_starting_attempt`](tests/test_recovery.py#L71)
+·
+[`test_concurrent_queued_recovery_enqueues_only_once`](tests/test_recovery.py#L145)).
+The worker claims a job conditionally in the database, and is the only place
+`attempt_count` moves ([`processing.py:160`](app/services/processing.py#L160)).
+
+**Terminal failures are not retried.** Retryability is a classification, not a
+counter: only provider timeouts, rate limits, outages, and database operational
+errors are retried ([`retry_policy.py:14`](app/services/retry_policy.py#L14) ·
+[`test_retryable_exception_classification`](tests/test_retry_policy.py#L17)). A
+scanned PDF fails with `TEXT_EXTRACTION_FAILED` and stops at attempt 1 of 3, because
+no retry can create a text layer — retrying it would burn paid provider calls on a
+document that can never succeed ([demo, step 9](docs/demo.md)).
+
+**Migrations are tested, not assumed.** CI runs `upgrade head → downgrade -1 →
+upgrade head` twice: once offline, and once against real PostgreSQL 16 with a schema
+drift check afterwards ([`ci.yml:28`](.github/workflows/ci.yml#L28) ·
+[`ci.yml:80`](.github/workflows/ci.yml#L80)).
+
+**Production configuration fails at startup, not at first request.** The production
+validator rejects `DEBUG`, SQLite, the mock provider, a short or reused JWT secret,
+and a missing provider key ([`config.py:117`](app/core/config.py#L117) ·
+[`test_insecure_or_invalid_production_configuration_is_rejected`](tests/test_config.py#L153)).
+
+Two CI tiers back all of it: a deterministic offline job with mocked HTTP, a fake
+Redis, and an in-memory OTel exporter, plus an integration job on real PostgreSQL 16
+and Redis 7 that exercises migrations, refresh-token concurrency, Lua scripts, and
+TTLs ([`ci.yml:11`](.github/workflows/ci.yml#L11) ·
+[`ci.yml:39`](.github/workflows/ci.yml#L39)). No test calls an AI provider.
+
+## Overview
+
 A production-oriented FastAPI service for authenticated, asynchronous invoice
 extraction and deterministic validation. PostgreSQL is the source of truth, Redis
 and ARQ provide background delivery, and every request can be followed through the
