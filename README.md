@@ -1,9 +1,27 @@
 # Production AI Document Backend
 
+[![CI](https://github.com/vinsblack/production-ai-document-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/vinsblack/production-ai-document-backend/actions/workflows/ci.yml)
+[![coverage gate](https://img.shields.io/badge/coverage%20gate-%E2%89%A590%25-brightgreen)](pyproject.toml)
+[![Python](https://img.shields.io/badge/python-3.12-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 A production-oriented FastAPI service for authenticated, asynchronous invoice
 extraction and deterministic validation. PostgreSQL is the source of truth, Redis
 and ARQ provide background delivery, and every request can be followed through the
 API, worker, provider, persistence, recovery, and optional webhook stages.
+
+## Document input
+
+| Input | Supported |
+| --- | --- |
+| PDF with a text layer (digital invoices) | Yes — text extracted with `pypdf` |
+| Plain text (`text/plain`) | Yes |
+| Scanned PDFs, photographs, images | No — rejected with `TEXT_EXTRACTION_FAILED` (422) |
+
+A PDF is detected by its magic bytes rather than the request content type, because
+the content type is client-supplied. OCR is deliberately out of scope: a scan fails
+fast and terminally instead of sending unreadable bytes to a paid provider and
+extracting fields from noise.
 
 ## Architecture
 
