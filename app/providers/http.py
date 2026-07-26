@@ -14,6 +14,7 @@ from app.core.exceptions import (
     ProviderUnavailableError,
 )
 from app.schemas.extraction import ExtractionCandidate
+from app.services.text_extraction import document_text
 
 SYSTEM_PROMPT = (
     "Extract this synthetic or user-provided invoice as JSON matching these fields: "
@@ -21,10 +22,6 @@ SYSTEM_PROMPT = (
     "tax, total, line_items (description, quantity, unit_price, total), confidence. "
     "Return JSON only."
 )
-
-
-def _text_content(content: bytes) -> str:
-    return content.decode("utf-8", errors="replace")[:100_000]
 
 
 class OpenAIProvider:
@@ -43,7 +40,7 @@ class OpenAIProvider:
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": _text_content(content)},
+                {"role": "user", "content": document_text(content)},
             ],
         }
         data = await _post_json(
@@ -74,7 +71,7 @@ class AnthropicProvider:
             "model": self.model,
             "max_tokens": 2048,
             "system": SYSTEM_PROMPT,
-            "messages": [{"role": "user", "content": _text_content(content)}],
+            "messages": [{"role": "user", "content": document_text(content)}],
         }
         data = await _post_json(
             "https://api.anthropic.com/v1/messages",
@@ -101,14 +98,11 @@ class GeminiProvider:
     ) -> ExtractionCandidate:
         del filename, content_type
         payload = {
-            "contents": [
-                {"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{_text_content(content)}"}]}
-            ],
+            "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{document_text(content)}"}]}],
             "generationConfig": {"responseMimeType": "application/json"},
         }
         url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}"
-            ":generateContent"
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         )
         data = await _post_json(
             url,

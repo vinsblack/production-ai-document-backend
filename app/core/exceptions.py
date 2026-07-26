@@ -13,9 +13,7 @@ class DomainError(Exception):
 
 class UnsupportedFileTypeError(DomainError):
     def __init__(self) -> None:
-        super().__init__(
-            "UNSUPPORTED_FILE_TYPE", "The uploaded file type is not supported.", 415
-        )
+        super().__init__("UNSUPPORTED_FILE_TYPE", "The uploaded file type is not supported.", 415)
 
 
 class FileTooLargeError(DomainError):
@@ -25,6 +23,17 @@ class FileTooLargeError(DomainError):
             f"The uploaded file exceeds the maximum size of {max_bytes} bytes.",
             413,
         )
+
+
+class DocumentTextExtractionError(DomainError):
+    def __init__(
+        self,
+        message: str = (
+            "No machine-readable text could be extracted from the document. "
+            "Scanned documents are not supported."
+        ),
+    ) -> None:
+        super().__init__("TEXT_EXTRACTION_FAILED", message, 422)
 
 
 class DocumentNotFoundError(DomainError):
@@ -148,4 +157,3 @@ class RateLimitExceededError(DomainError):
             details={"retry_after": retry_after},
             headers={"Retry-After": str(retry_after)},
         )
-
